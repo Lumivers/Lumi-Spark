@@ -17,6 +17,8 @@
 #include "Extraction/LSExtractionTypes.h"
 #include "Extraction/ULSCorrosionComponent.h"
 #include "Enemy/LSEnemyBase.h"
+#include "InputMappingContext.h"
+#include "Engine/OverlapResult.h"
 ALSPlayerController::ALSPlayerController()
 {
 	bShowMouseCursor = false;
@@ -33,10 +35,12 @@ void ALSPlayerController::BeginPlay()
 	
 	if (IsLocalController())
 	{
-		LS_SCREEN_DEBUG(1100, 8.0f, FColor::Green, 
-			FString::Printf(TEXT("🎮 [LumiSpark] 控制器就绪 | IA_Crouch: %s | IA_Dash: %s | IMC: %s"), 
-				IA_Crouch ? TEXT("已配置") : TEXT("❌未配置(NULL)"), 
-				IA_Dash ? TEXT("已配置") : TEXT("❌未配置(NULL)"),
+		const bool bHasInteractMapping = IsInputActionMappedInDefaultContext(IA_Interact);
+		const FColor StatusColor = (IA_Interact && bHasInteractMapping && DefaultMappingContext) ? FColor::Green : FColor::Yellow;
+		LS_SCREEN_DEBUG(1100, 8.0f, StatusColor, 
+			FString::Printf(TEXT("🎮 [LumiSpark] 控制器就绪 | IA_Interact: %s | IMC映射: %s | IMC: %s"), 
+				IA_Interact ? TEXT("已配置") : TEXT("❌未配置(请检查BP_LSPlayerController)"),
+				bHasInteractMapping ? TEXT("已映射") : TEXT("❌未映射(请检查IMC_Default)"),
 				DefaultMappingContext ? TEXT("已配置") : TEXT("❌未配置(NULL)")));
 	}
 	if (IsLocalController())
@@ -143,6 +147,7 @@ void ALSPlayerController::SetupInputComponent()
 		{
 			EnhancedInputComponent->BindAction(IA_Interact, ETriggerEvent::Started, this, &ALSPlayerController::HandleInteractStarted);
 			EnhancedInputComponent->BindAction(IA_Interact, ETriggerEvent::Completed, this, &ALSPlayerController::HandleInteractCompleted);
+			EnhancedInputComponent->BindAction(IA_Interact, ETriggerEvent::Canceled, this, &ALSPlayerController::HandleInteractCompleted);
 		}
 		if (IA_SwitchToSlot1) EnhancedInputComponent->BindAction(IA_SwitchToSlot1, ETriggerEvent::Started, this, &ALSPlayerController::HandleSwitchToSlot1);
 		if (IA_SwitchToSlot2) EnhancedInputComponent->BindAction(IA_SwitchToSlot2, ETriggerEvent::Started, this, &ALSPlayerController::HandleSwitchToSlot2);
@@ -167,6 +172,23 @@ void ALSPlayerController::SetupInputComponent()
 		InputComponent->BindKey(EKeys::B, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
 		InputComponent->BindKey(EKeys::Add, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
 	}
+}
+
+bool ALSPlayerController::IsInputActionMappedInDefaultContext(const UInputAction* Action) const
+{
+	if (!Action || !DefaultMappingContext)
+	{
+		return false;
+	}
+
+	for (const FEnhancedActionKeyMapping& Mapping : DefaultMappingContext->GetMappings())
+	{
+		if (Mapping.Action == Action)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 void ALSPlayerController::SwitchToGameInputMode()
@@ -582,8 +604,8 @@ void ALSPlayerController::Tick(float DeltaSeconds)
 		AActor* Target = CurrentInteractTarget.Get();
 		APawn* ControlledPawn = GetPawn();
 
-		// 检查距离（超过 3 米自动中断）
-		if (!ControlledPawn || FVector::Dist(ControlledPawn->GetActorLocation(), Target->GetActorLocation()) > 300.0f)
+		// 检查距离（超过 3.5 米自动中断）
+		if (!ControlledPawn || FVector::Dist(ControlledPawn->GetActorLocation(), Target->GetActorLocation()) > 350.0f)
 		{
 			HandleInteractCompleted();
 			return;
@@ -594,29 +616,55 @@ void ALSPlayerController::Tick(float DeltaSeconds)
 		// 驱动接口进度更新
 		if (ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(Target))
 		{
-			const float Alpha = FMath::Clamp(InteractTimer / CurrentInteractDuration, 0.0f, 1.0f);
-			Interface->OnInteractProgress(ControlledPawn, Alpha);
-			
-			//同步推流给HUD进度条控件
-			if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+			// 若目标在读条途中变为不可交互（例如多人抢用最后一次补给或队友已被他人拉起），立即取消读条
+			if (!Interface->CanInteract(ControlledPawn))
 			{
-				HUD->OnInteractProgressUpdated(Alpha);
+				HandleInteractCompleted();
+				return;
 			}
 
-			// 长按时间达标 -> 完成交互
+			const float SafeDuration = FMath::Max(0.01f, CurrentInteractDuration);
+			const float Alpha = FMath::Clamp(InteractTimer / SafeDuration, 0.0f, 1.0f);
+			Interface->OnInteractProgress(ControlledPawn, Alpha);
+			
+			// 同步推流给 HUD 进度条控件
+			if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+			{
+				HUD->UpdateInteractProgress(Alpha);
+			}
+
+			// 长按时间达标 -> 完成交互（区分主从避免 Listen Server 重复执行两次）
 			if (InteractTimer >= CurrentInteractDuration)
 			{
-				Server_CompleteInteract(Target);
-				Interface->OnInteractComplete(ControlledPawn);
+				if (HasAuthority())
+				{
+					Interface->OnInteractComplete(ControlledPawn);
+				}
+				else
+				{
+					Server_CompleteInteract(Target);
+				}
+
 				CurrentInteractTarget = nullptr;
 				InteractTimer = 0.0f;
 
-				//完成后重置HUD进度条
+				// 完成后重置 HUD 进度条，并触发一次悬停提示刷新
 				if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
 				{
-					HUD->OnInteractProgressUpdated(0.0f);
+					HUD->UpdateInteractProgress(0.0f);
 				}
+				InteractHoverScanAccumulator = InteractHoverScanInterval;
 			}
+		}
+	}
+	else if (IsLocalController())
+	{
+		// 未处于长按交互时，以 10Hz 频率刷新准星悬停交互提示
+		InteractHoverScanAccumulator += DeltaSeconds;
+		if (InteractHoverScanAccumulator >= InteractHoverScanInterval)
+		{
+			InteractHoverScanAccumulator = 0.0f;
+			UpdateHoverInteractPrompt();
 		}
 	}
 }
@@ -632,20 +680,29 @@ void ALSPlayerController::HandleInteractCompleted()
 		CurrentInteractTarget = nullptr;
 		if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
 		{
-			HUD->OnInteractProgressUpdated(0.0f);
+			HUD->UpdateInteractProgress(0.0f);
 		}
 		InteractTimer = 0.0f;
+		InteractHoverScanAccumulator = InteractHoverScanInterval;
 	}
 }
 
 void ALSPlayerController::Server_CompleteInteract_Implementation(AActor* TargetActor)
 {
-	if (!TargetActor || !GetPawn()) return;
+	APawn* ControlledPawn = GetPawn();
+	if (!TargetActor || !ControlledPawn) return;
+
+	// 服务端校验基本交互距离，防止远距离非法触发
+	if (FVector::DistSquared(ControlledPawn->GetActorLocation(), TargetActor->GetActorLocation()) > FMath::Square(600.0f))
+	{
+		return;
+	}
+
 	if (ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(TargetActor))
 	{
-		if (Interface->CanInteract(GetPawn()))
+		if (Interface->CanInteract(ControlledPawn))
 		{
-			Interface->OnInteractComplete(GetPawn());
+			Interface->OnInteractComplete(ControlledPawn);
 		}
 	}
 }
@@ -771,69 +828,181 @@ void ALSPlayerController::LSSimulateDeath()
 	UE_LOG(LogTemp, Error, TEXT("💥 战死模拟结算：现场留下 %d 堆掉落物（生成 CorpseMarker 供跑尸）；安全箱内 %d 件物品 100%% 成功保底！"), Dropped.Num(), Retained.Num());
 }
 
-void ALSPlayerController::HandleInteractStarted()
+AActor* ALSPlayerController::FindBestInteractableTarget(bool bRequireCanInteract, bool bAllowUnavailablePrompt) const
 {
 	APawn* ControlledPawn = GetPawn();
-	if (!ControlledPawn) return;
+	UWorld* World = GetWorld();
+	if (!ControlledPawn || !World)
+	{
+		return nullptr;
+	}
 
 	FHitResult Hit;
 	FCollisionQueryParams QueryParams;
 	QueryParams.AddIgnoredActor(ControlledPawn);
 
-	bool bFoundInteractable = false;
+	auto AcceptHitActor = [ControlledPawn, bRequireCanInteract, bAllowUnavailablePrompt](AActor* Candidate) -> bool
+	{
+		if (!Candidate || !Candidate->Implements<ULSInteractableInterface>())
+		{
+			return false;
+		}
+		const ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(Candidate);
+		if (!Interface)
+		{
+			return false;
+		}
+		if (Interface->CanInteract(ControlledPawn))
+		{
+			return true;
+		}
+		return !bRequireCanInteract && bAllowUnavailablePrompt && !Interface->GetUnavailablePrompt(ControlledPawn).IsEmpty();
+	};
 
-	// 通道 1：近身扇形球体检测（优先抓取正前方的异体刃背后处决目标）
 	const FVector PawnLoc = ControlledPawn->GetActorLocation();
 	const FVector PawnForward = ControlledPawn->GetActorForwardVector();
-	const FVector MeleeTraceEnd = PawnLoc + (PawnForward * 200.0f);
 
-	if (GetWorld()->SweepSingleByChannel(Hit, PawnLoc, MeleeTraceEnd, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(50.0f), QueryParams))
+	// 通道 1：近身扇形球体检测（优先抓取正前方的异体刃背后处决目标）
+	const FVector MeleeTraceEnd = PawnLoc + (PawnForward * 220.0f);
+	if (World->SweepSingleByChannel(Hit, PawnLoc, MeleeTraceEnd, FQuat::Identity, ECC_Pawn, FCollisionShape::MakeSphere(55.0f), QueryParams))
 	{
-		if (Hit.GetActor() && Hit.GetActor()->Implements<ULSInteractableInterface>())
+		if (AcceptHitActor(Hit.GetActor()))
 		{
-			ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(Hit.GetActor());
-			if (Interface && Interface->CanInteract(ControlledPawn))
+			return Hit.GetActor();
+		}
+	}
+
+	// 通道 2：第三人称臂长补偿后的摄像机视线检测（先跨过弹簧臂到达角色位置，再向前延伸 350cm）
+	FVector CameraLoc;
+	FRotator CameraRot;
+	GetPlayerViewPoint(CameraLoc, CameraRot);
+	const FVector CameraForward = CameraRot.Vector();
+	const float CameraToPawnDist = FMath::Max(0.0f, FVector::DotProduct(PawnLoc - CameraLoc, CameraForward));
+	const FVector TraceEnd = CameraLoc + (CameraForward * (CameraToPawnDist + 350.0f));
+	if (World->SweepSingleByChannel(Hit, CameraLoc, TraceEnd, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(40.0f), QueryParams))
+	{
+		AActor* HitActor = Hit.GetActor();
+		if (AcceptHitActor(HitActor) && FVector::DistSquared(PawnLoc, HitActor->GetActorLocation()) <= FMath::Square(380.0f))
+		{
+			return HitActor;
+		}
+	}
+
+	// 通道 3：近身矮目标（如及腰补给箱）范围重叠兜底，防止站在箱旁视角略高时漏检
+	TArray<FOverlapResult> Overlaps;
+	const FVector OverlapCenter = PawnLoc + (PawnForward * 100.0f) - FVector(0.0f, 0.0f, 20.0f);
+	if (World->OverlapMultiByChannel(Overlaps, OverlapCenter, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(180.0f), QueryParams))
+	{
+		AActor* BestNearby = nullptr;
+		float BestDistSq = MAX_flt;
+		for (const FOverlapResult& Overlap : Overlaps)
+		{
+			AActor* Candidate = Overlap.GetActor();
+			if (!AcceptHitActor(Candidate))
 			{
-				bFoundInteractable = true;
+				continue;
+			}
+			const float DistSq = FVector::DistSquared(PawnLoc, Candidate->GetActorLocation());
+			if (DistSq < BestDistSq)
+			{
+				BestDistSq = DistSq;
+				BestNearby = Candidate;
+			}
+		}
+		if (BestNearby)
+		{
+			return BestNearby;
+		}
+	}
+
+	return nullptr;
+}
+
+void ALSPlayerController::UpdateHoverInteractPrompt()
+{
+	ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance);
+	APawn* ControlledPawn = GetPawn();
+	if (!HUD)
+	{
+		return;
+	}
+
+	bool bNewVisible = false;
+	FText NewPrompt = FText::GetEmpty();
+
+	if (ControlledPawn)
+	{
+		if (AActor* TargetActor = FindBestInteractableTarget(false, true))
+		{
+			if (const ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(TargetActor))
+			{
+				NewPrompt = Interface->CanInteract(ControlledPawn)
+					? Interface->GetInteractPrompt(ControlledPawn)
+					: Interface->GetUnavailablePrompt(ControlledPawn);
+				bNewVisible = !NewPrompt.IsEmpty();
 			}
 		}
 	}
 
-	// 通道 2：摄像机视线射线检测（抓取远距离宝箱、拉起倒地队友等常规交互物）
-	if (!bFoundInteractable)
+	if (bNewVisible != bLastInteractPromptVisible || !NewPrompt.EqualTo(LastInteractPromptText))
 	{
-		FVector CameraLoc;
-		FRotator CameraRot;
-		GetPlayerViewPoint(CameraLoc, CameraRot);
-		const FVector TraceEnd = CameraLoc + (CameraRot.Vector() * 450.0f);
-		if (GetWorld()->SweepSingleByChannel(Hit, CameraLoc, TraceEnd, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(40.0f), QueryParams))
-		{
-			if (Hit.GetActor() && Hit.GetActor()->Implements<ULSInteractableInterface>())
-			{
-				ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(Hit.GetActor());
-				if (Interface && Interface->CanInteract(ControlledPawn))
-				{
-					bFoundInteractable = true;
-				}
-			}
-		}
+		bLastInteractPromptVisible = bNewVisible;
+		LastInteractPromptText = NewPrompt;
+		HUD->UpdateInteractPrompt(bNewVisible, NewPrompt);
 	}
+}
 
-	// 执行交互路由
-	if (bFoundInteractable && Hit.GetActor())
+void ALSPlayerController::HandleInteractStarted()
+{
+	APawn* ControlledPawn = GetPawn();
+	if (!ControlledPawn) return;
+
+	AActor* TargetActor = FindBestInteractableTarget(true, false);
+	if (!TargetActor)
 	{
-		ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(Hit.GetActor());
-		const float Duration = Interface->GetInteractDuration(ControlledPawn);
-		if (Duration <= 0.0f)
+		// 若存在不可交互但带提示的目标（如备弹已满/冷却中），在屏幕和日志明确反馈原因
+		if (AActor* UnavailableTarget = FindBestInteractableTarget(false, true))
 		{
-			// 单击瞬发（处决、普通拾取）
-			Server_CompleteInteract(Hit.GetActor());
-			Interface->OnInteractComplete(ControlledPawn);
+			if (const ILSInteractableInterface* UnavailableInterface = Cast<ILSInteractableInterface>(UnavailableTarget))
+			{
+				const FText Reason = UnavailableInterface->GetUnavailablePrompt(ControlledPawn);
+				UE_LOG(LogTemp, Log, TEXT("[交互] 按下 [F]，目标 %s 当前不可交互: %s"), *UnavailableTarget->GetName(), *Reason.ToString());
+				LS_SCREEN_DEBUG(1206, 2.0f, FColor::Yellow, FString::Printf(TEXT("⚠️ %s"), *Reason.ToString()));
+			}
 		}
 		else
 		{
-			// 蓄力长按（救助倒地队友）
-			CurrentInteractTarget = Hit.GetActor();
+			UE_LOG(LogTemp, Verbose, TEXT("[交互] 按下 [F]，周围 3.5m 内未检测到可交互对象"));
+		}
+		return;
+	}
+
+	// 执行交互路由
+	if (ILSInteractableInterface* Interface = Cast<ILSInteractableInterface>(TargetActor))
+	{
+		const float Duration = Interface->GetInteractDuration(ControlledPawn);
+		UE_LOG(LogTemp, Log, TEXT("[交互] 触发交互目标: %s | 时长: %.2fs | Authority: %d"),
+			*TargetActor->GetName(), Duration, HasAuthority() ? 1 : 0);
+
+		if (Duration <= 0.0f)
+		{
+			LS_SCREEN_DEBUG(1206, 1.8f, FColor::Cyan, FString::Printf(TEXT("⚡ [交互] 瞬发触发: %s"), *TargetActor->GetName()));
+			// 单击瞬发（区分主从避免 Listen Server 重复执行两次）
+			if (HasAuthority())
+			{
+				Interface->OnInteractComplete(ControlledPawn);
+			}
+			else
+			{
+				Server_CompleteInteract(TargetActor);
+			}
+			InteractHoverScanAccumulator = InteractHoverScanInterval;
+		}
+		else
+		{
+			LS_SCREEN_DEBUG(1206, 1.5f, FColor::Cyan, FString::Printf(TEXT("⏳ [交互] 开始长按读条 (%.1fs): %s"), Duration, *TargetActor->GetName()));
+			// 蓄力长按（救助倒地队友、长按补给弹药）
+			CurrentInteractTarget = TargetActor;
 			CurrentInteractDuration = Duration;
 			InteractTimer = 0.0f;
 			Interface->OnInteractStart(ControlledPawn);

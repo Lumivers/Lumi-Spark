@@ -3,8 +3,8 @@
 
 static TAutoConsoleVariable<int32> CVarLSShowScreenDebug(
 	TEXT("LS.ShowScreenDebug"),
-	0,
-	TEXT("是否显示屏幕左上角调试信息 (0: 关闭以干净录屏, 1: 开启全部调试文本)"),
+	1,
+	TEXT("是否显示屏幕左上角调试信息 (0: 关闭以干净录屏, 1: 默认开启全部调试文本)"),
 	ECVF_Default
 );
 

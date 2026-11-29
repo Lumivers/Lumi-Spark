@@ -34,6 +34,7 @@ void ULSHUDWidget::NativeConstruct()
 	// 自动配置或接管四向分体准星线条与对角 45° HitMarker 线条
 	SetupCrosshairLines();
 	SetupExtractionHUD();
+	SetupInteractHUD();
 
 	APawn* OwningPawn = GetOwningPlayerPawn();
 	if (!OwningPawn) return;
@@ -585,6 +586,111 @@ void ULSHUDWidget::ShowExtractionSuccess(const FLSRaidReport& Report)
 		ExtractionResultText->SetText(FText::FromString(Msg));
 		ExtractionResultText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
+}
+
+void ULSHUDWidget::SetupInteractHUD()
+{
+	if (!bEnableAutoInteractHUD)
+	{
+		return;
+	}
+
+	UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(GetRootWidget());
+	if (!RootCanvas)
+	{
+		return;
+	}
+
+	if (!InteractPromptText)
+	{
+		InteractPromptText = NewObject<UTextBlock>(this, FName("Auto_Interact_Prompt"));
+		if (InteractPromptText)
+		{
+			InteractPromptText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.98f, 1.0f, 1.0f)));
+			InteractPromptText->SetJustification(ETextJustify::Center);
+			InteractPromptText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+			InteractPromptText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+			FSlateFontInfo FontInfo = InteractPromptText->GetFont();
+			FontInfo.Size = 18;
+			InteractPromptText->SetFont(FontInfo);
+			InteractPromptText->SetVisibility(ESlateVisibility::Collapsed);
+
+			if (UCanvasPanelSlot* PanelSlot = RootCanvas->AddChildToCanvas(InteractPromptText))
+			{
+				PanelSlot->SetAnchors(FAnchors(0.5f, 0.62f, 0.5f, 0.62f));
+				PanelSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+				PanelSlot->SetPosition(FVector2D::ZeroVector);
+				PanelSlot->SetAutoSize(true);
+				PanelSlot->SetZOrder(12);
+			}
+		}
+	}
+
+	if (!InteractProgressBar)
+	{
+		InteractProgressBar = NewObject<UProgressBar>(this, FName("Auto_Interact_Bar"));
+		if (InteractProgressBar)
+		{
+			InteractProgressBar->SetFillColorAndOpacity(FLinearColor(0.25f, 0.85f, 1.0f, 1.0f));
+			InteractProgressBar->SetPercent(0.0f);
+			InteractProgressBar->SetVisibility(ESlateVisibility::Collapsed);
+
+			if (UCanvasPanelSlot* PanelSlot = RootCanvas->AddChildToCanvas(InteractProgressBar))
+			{
+				PanelSlot->SetAnchors(FAnchors(0.5f, 0.66f, 0.5f, 0.66f));
+				PanelSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+				PanelSlot->SetPosition(FVector2D::ZeroVector);
+				PanelSlot->SetSize(FVector2D(220.0f, 8.0f));
+				PanelSlot->SetZOrder(12);
+			}
+		}
+	}
+}
+
+void ULSHUDWidget::UpdateInteractPrompt(bool bIsVisible, const FText& PromptText)
+{
+	if (bEnableAutoInteractHUD)
+	{
+		if (!InteractPromptText)
+		{
+			SetupInteractHUD();
+		}
+
+		if (InteractPromptText)
+		{
+			if (bIsVisible && !PromptText.IsEmpty())
+			{
+				InteractPromptText->SetText(PromptText);
+				InteractPromptText->SetVisibility(ESlateVisibility::HitTestInvisible);
+			}
+			else
+			{
+				InteractPromptText->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		}
+	}
+
+	OnInteractPromptUpdated(bIsVisible, PromptText);
+}
+
+void ULSHUDWidget::UpdateInteractProgress(float ProgressRatio)
+{
+	const float ClampedRatio = FMath::Clamp(ProgressRatio, 0.0f, 1.0f);
+	if (bEnableAutoInteractHUD)
+	{
+		if (!InteractProgressBar)
+		{
+			SetupInteractHUD();
+		}
+
+		if (InteractProgressBar)
+		{
+			InteractProgressBar->SetPercent(ClampedRatio);
+			InteractProgressBar->SetVisibility(ClampedRatio > KINDA_SMALL_NUMBER ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		}
+	}
+
+	OnInteractProgressUpdated(ClampedRatio);
 }
 
 float ULSHUDWidget::GetCurrentSpreadRatio() const

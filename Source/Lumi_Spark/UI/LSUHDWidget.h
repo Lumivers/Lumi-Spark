@@ -325,9 +325,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HUD|Extraction")
 	void ShowExtractionSuccess(const FLSRaidReport& Report);
 
+	// 统一更新交互提示（同步驱动 C++ 自动构建控件与蓝图事件 OnInteractPromptUpdated）
+	UFUNCTION(BlueprintCallable, Category = "HUD|Interaction")
+	void UpdateInteractPrompt(bool bIsVisible, const FText& PromptText);
+
+	// 统一更新长按交互进度条（同步驱动 C++ 自动构建控件与蓝图事件 OnInteractProgressUpdated）
+	UFUNCTION(BlueprintCallable, Category = "HUD|Interaction")
+	void UpdateInteractProgress(float ProgressRatio);
+
 protected:
 	// 初始化撤离提示与进度条控件（若蓝图未手动摆放则自动构建）
 	void SetupExtractionHUD();
+
+	// 初始化交互提示与长按进度条控件（若蓝图未手动摆放则自动构建）
+	void SetupInteractHUD();
+
+	// 是否启用 C++ 自动创建的交互提示与长按进度条（若蓝图已自绘可通过此开关关闭）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Interaction")
+	bool bEnableAutoInteractHUD = true;
 
 	// 生成一条先入先出限量伤害跳字
 	void SpawnFloatingDamagePop(const FLSDamageContext& DamageContext);
@@ -421,6 +436,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> ExtractionResultText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> InteractPromptText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UProgressBar> InteractProgressBar = nullptr;
 
 	FText CachedExtractionPointName;
 	double LastHitSoundTime = -1.0;

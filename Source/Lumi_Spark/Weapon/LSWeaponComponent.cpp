@@ -147,6 +147,48 @@ void ULSWeaponComponent::Reload()
 	if (CurrentWeapon) CurrentWeapon->Reload();
 }
 
+bool ULSWeaponComponent::NeedsAnyAmmo() const
+{
+	const ALSWeaponBase* Candidates[] = { PrimaryWeapon.Get(), SecondaryWeapon.Get(), CurrentWeapon.Get() };
+	for (const ALSWeaponBase* Weapon : Candidates)
+	{
+		if (Weapon && Weapon->NeedsReserveAmmo())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+int32 ULSWeaponComponent::RefillAllWeaponsAmmo(float FillRatio)
+{
+	if (!GetOwner() || !GetOwner()->HasAuthority())
+	{
+		return 0;
+	}
+
+	// 汇总主副武器与当前手持武器（去重，避免重复补给同一把枪）
+	TArray<ALSWeaponBase*, TInlineAllocator<3>> UniqueWeapons;
+	auto TryCollect = [&UniqueWeapons](ALSWeaponBase* Weapon)
+	{
+		if (Weapon && !UniqueWeapons.Contains(Weapon))
+		{
+			UniqueWeapons.Add(Weapon);
+		}
+	};
+
+	TryCollect(PrimaryWeapon.Get());
+	TryCollect(SecondaryWeapon.Get());
+	TryCollect(CurrentWeapon.Get());
+
+	int32 TotalAdded = 0;
+	for (ALSWeaponBase* Weapon : UniqueWeapons)
+	{
+		TotalAdded += Weapon->RefillReserveAmmo(FillRatio);
+	}
+	return TotalAdded;
+}
+
 void ULSWeaponComponent::SwitchWeapon(int32 SlotIndex)
 {
 	if (SlotIndex == CurrentWeaponIndex) return;

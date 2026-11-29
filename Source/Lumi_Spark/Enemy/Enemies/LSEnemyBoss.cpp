@@ -66,9 +66,8 @@ void ALSEnemyBoss::EnterPhase(int32 NextPhaseIndex)
 	ActiveGameplayTags.AddTag(LSTags::TAG_State_Invincible);
 	GetWorldTimerManager().SetTimer(TransitionTimerHandle, this, &ALSEnemyBoss::EndTransitionInvincibility, 2.0f, false);
 
-	// 2. 赋予狂暴移速加成
-	const float BaseSpeed = 450.0f;
-	GetCharacterMovement()->MaxWalkSpeed = BaseSpeed * Phases[CurrentPhaseIndex].SpeedMultiplier;
+	// 2. 赋予狂暴移速加成（通过统一外部倍率通道，避免被后续受击唤醒移速覆写）
+	SetExternalSpeedMultiplier(Phases[CurrentPhaseIndex].SpeedMultiplier);
 
 	// 3. 动态热切换下一阶段的行为树
 	if (Phases[CurrentPhaseIndex].PhaseBehaviorTree)

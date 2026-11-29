@@ -237,6 +237,15 @@ protected:
 	// 停火举枪姿态保持期结束回调
 	void HandleFirePoseHoldExpired();
 
+	// 扫描准星前方可交互目标（先近身 Pawn 扇形，再补偿臂长后的摄像机 Visibility 视线，最后近身范围兜底）
+	AActor* FindBestInteractableTarget(bool bRequireCanInteract = true, bool bAllowUnavailablePrompt = false) const;
+
+	// 检查 DefaultMappingContext 是否已映射指定 InputAction（仅用于启动期诊断日志）
+	bool IsInputActionMappedInDefaultContext(const UInputAction* Action) const;
+
+	// 周期性扫描悬停交互物并刷新 HUD 交互提示
+	void UpdateHoverInteractPrompt();
+
 	// ─── 开发专属调试功能：一键生成测试敌人 ───
 	UFUNCTION(BlueprintCallable, Category = "Development|Debug")
 	void SpawnDebugEnemy();
@@ -250,4 +259,10 @@ private:
 	bool bIsFiring = false;
 	bool bHoldFireStance = false;
 	FTimerHandle FirePoseHoldTimerHandle;
+
+	// 悬停交互提示节流与脏状态缓存（避免每帧重复向 HUD 派发相同提示）
+	float InteractHoverScanAccumulator = 0.0f;
+	float InteractHoverScanInterval = 0.1f;
+	bool bLastInteractPromptVisible = false;
+	FText LastInteractPromptText;
 };

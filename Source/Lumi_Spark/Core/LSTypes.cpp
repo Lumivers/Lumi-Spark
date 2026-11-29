@@ -13,6 +13,7 @@ namespace LSTags
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Downed,     "State.Downed");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Reviving,   "State.Reviving");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Stunned,    "State.Stunned");
+	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Slowed,     "State.Slowed");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_SuperArmor, "State.SuperArmor");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_AimingThrow,"State.AimingThrow");
 	

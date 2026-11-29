@@ -20,6 +20,16 @@ public:
 	
 	//获取当前手持武器
 	FORCEINLINE ALSWeaponBase* GetCurrentWeapon() const { return CurrentWeapon; }
+	FORCEINLINE ALSWeaponBase* GetPrimaryWeapon() const { return PrimaryWeapon; }
+	FORCEINLINE ALSWeaponBase* GetSecondaryWeapon() const { return SecondaryWeapon; }
+
+	// 查询主副武器中是否任意一把需要补充备弹
+	UFUNCTION(BlueprintPure, Category = "Weapon|Ammo")
+	bool NeedsAnyAmmo() const;
+
+	// 权威为所有已装备武器按比例补充备弹（返回实际补充总弹药数）
+	UFUNCTION(BlueprintCallable, Category = "Weapon|Ammo")
+	int32 RefillAllWeaponsAmmo(float FillRatio = 1.0f);
 	
 	// 插槽名称配置
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Socket")

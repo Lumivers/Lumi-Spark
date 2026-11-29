@@ -721,6 +721,46 @@ bool ALSWeaponBase::CanReload() const
 	return !bIsReloading && CurrentAmmo < MagazineSize && (bInfiniteAmmo || CurrentReserveAmmo > 0);
 }
 
+bool ALSWeaponBase::NeedsReserveAmmo() const
+{
+	return !bInfiniteAmmo && CurrentReserveAmmo < MaxReserveAmmo;
+}
+
+int32 ALSWeaponBase::AddReserveAmmo(int32 Amount)
+{
+	if (!HasAuthority() || Amount <= 0 || bInfiniteAmmo)
+	{
+		return 0;
+	}
+
+	const int32 OldReserve = CurrentReserveAmmo;
+	CurrentReserveAmmo = FMath::Clamp(CurrentReserveAmmo + Amount, 0, MaxReserveAmmo);
+	const int32 Added = CurrentReserveAmmo - OldReserve;
+
+	if (Added > 0)
+	{
+		// 服务端/房主本地立即刷新 HUD；远端客户端通过 OnRep_CurrentReserveAmmo 自动同步刷新
+		OnAmmoChanged.Broadcast(CurrentAmmo, MagazineSize, CurrentReserveAmmo);
+	}
+
+	return Added;
+}
+
+int32 ALSWeaponBase::RefillReserveAmmo(float FillRatio)
+{
+	if (!HasAuthority() || bInfiniteAmmo || FillRatio <= 0.0f || MaxReserveAmmo <= 0)
+	{
+		return 0;
+	}
+
+	const float ClampedRatio = FMath::Clamp(FillRatio, 0.0f, 1.0f);
+	const int32 AmountToAdd = (ClampedRatio >= 1.0f - KINDA_SMALL_NUMBER)
+		? (MaxReserveAmmo - CurrentReserveAmmo)
+		: FMath::Max(1, FMath::RoundToInt(static_cast<float>(MaxReserveAmmo) * ClampedRatio));
+
+	return AddReserveAmmo(AmountToAdd);
+}
+
 float ALSWeaponBase::CalculateDamageDropoff(float Distance) const
 {
 	if (Distance <= DamageDropoffStart) return 1.0f;

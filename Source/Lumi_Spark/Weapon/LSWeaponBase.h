@@ -86,6 +86,20 @@ public:
 	FORCEINLINE int32 GetCurrentAmmo() const { return CurrentAmmo; }
 	FORCEINLINE int32 GetMagazineSize() const { return MagazineSize; }
 	FORCEINLINE int32 GetCurrentReserveAmmo() const { return CurrentReserveAmmo; }
+	FORCEINLINE int32 GetMaxReserveAmmo() const { return MaxReserveAmmo; }
+	FORCEINLINE bool IsInfiniteAmmo() const { return bInfiniteAmmo; }
+
+	// 查询当前武器是否需要补充备弹
+	UFUNCTION(BlueprintPure, Category = "Weapon|Ammo")
+	bool NeedsReserveAmmo() const;
+
+	// 权威增加固定数量备弹（返回实际增加的子弹数，自动封顶 MaxReserveAmmo 并刷新 HUD）
+	UFUNCTION(BlueprintCallable, Category = "Weapon|Ammo")
+	int32 AddReserveAmmo(int32 Amount);
+
+	// 权威按最大备弹比例补充弹药（FillRatio=1.0 表示补满，返回实际增加数量）
+	UFUNCTION(BlueprintCallable, Category = "Weapon|Ammo")
+	int32 RefillReserveAmmo(float FillRatio = 1.0f);
 	FORCEINLINE FGameplayTag GetElementTag() const { return ElementTag; }
 	FORCEINLINE float GetCurrentSpread() const { return CurrentSpread; }
 	FORCEINLINE float GetBaseSpread() const { return BaseSpread; }

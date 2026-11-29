@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "Core/LSTypes.h"
 #include "Core/LSInteractableInterface.h"
+#include "Engine/NetSerialization.h"
 #include "LSEnemyBase.generated.h"
 
 class ULSHealthComponent;
@@ -12,11 +13,14 @@ class ULSElementComponent;
 class ULSShieldComponent;
 class ULSThreatComponent;
 class ULSEnemyDataAsset;
+class UPhysicalAnimationComponent;
 class UAnimMontage;
 class UNiagaraSystem;
 class USoundBase;
 class UParticleSystem;
 class UWidgetComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
 //处决广播
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnLSXenoBladeExecuted, AActor*, Victim, AActor*, Executioner, float, DamageDealt);
@@ -34,6 +38,7 @@ public:
 	ALSEnemyBase();
 
 	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser) override;
 
 	// ILSInteractableInterface 交互接口实现
@@ -61,9 +66,37 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Enemy|State")
 	bool HasSuperArmor() const { return ActiveGameplayTags.HasTag(LSTags::TAG_State_SuperArmor); }
 
-	// 移速切换（巡逻慢走 / 交火快跑）
+	// 减速状态查询
+	UFUNCTION(BlueprintPure, Category = "Enemy|State")
+	bool IsSlowed() const { return ActiveGameplayTags.HasTag(LSTags::TAG_State_Slowed); }
+
+	// 移速切换（巡逻慢走 / 交火快跑，保留当前减速与外部倍率）
 	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
 	void SetCombatMovementSpeed(bool bInCombat);
+
+	// 设置外部移速倍率（如 Boss 阶段狂暴增速）
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
+	void SetExternalSpeedMultiplier(float NewMultiplier);
+
+	// 施加受击减速（仅服务端权威执行，传入负值则自动读取 DataAsset 或默认参数）
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
+	void ApplyHitSlow(float OverrideMultiplier = -1.0f, float OverrideDuration = -1.0f);
+
+	// 施加元素领域减速（如霜原领域，独立计时通道避免与子弹受击减速互相覆盖）
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
+	void ApplyFieldSlow(float SlowMultiplier, float Duration);
+
+	// 立即清除受击减速
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
+	void ClearHitSlow();
+
+	// 立即清除领域减速
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
+	void ClearFieldSlow();
+
+	// 获取当前实际生效的最大移动速度
+	UFUNCTION(BlueprintPure, Category = "Enemy|Movement")
+	float GetEffectiveMoveSpeed() const;
 
 	// 死亡回调
 	UFUNCTION(BlueprintCallable, Category = "Enemy|LifeCycle")
@@ -91,6 +124,36 @@ protected:
 	// 多播播放受击音效（确保联机主机与客户端同步听到 3D 受击音效）
 	UFUNCTION(NetMulticast, Unreliable)
 	void Multicast_PlayHitSound();
+
+	// 触发非致死受击反馈（校验反馈冷却后，向全端多播物理冲击与材质闪白）
+	void TriggerNonLethalHitFeedback(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName);
+
+	// 多播非致死受击视效与局部物理脉冲
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_PlayHitFeedback(const FVector_NetQuantize& HitLocation, const FVector_NetQuantizeNormal& HitDirection, FName HitBoneName);
+
+	// 本地执行受击闪白与局部物理受击表现
+	void PlayLocalHitFeedback(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName);
+	void StartHitFlash();
+	void StartPhysicalHitReact(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName);
+	void UpdateHitFeedback();
+	void StopHitFlash();
+	void StopPhysicalHitReact();
+	void EnsureFlashMaterialsCached();
+	FName ResolveHitReactionBoneName(USkeletalMeshComponent* MeshComp, const FVector& HitLocation, FName HitBoneName) const;
+
+	// 根据基础战斗移速、外部倍率与受击/领域减速统一汇算并刷新 CharacterMovement->MaxWalkSpeed
+	void UpdateMovementSpeed();
+
+	// 计算考虑霸体抗性后的最终减速倍率
+	float ComputeEffectiveSlowMultiplier(float RawSlowMultiplier) const;
+
+	// 通用减速通道写入与清理辅助（避免受击减速与领域减速逻辑重复）
+	void ApplySlowChannel(float& ChannelMultiplier, FTimerHandle& TimerHandle, FTimerDelegate ClearCallback, float RawMultiplier, float Duration);
+	void ClearSlowChannel(float& ChannelMultiplier, FTimerHandle& TimerHandle);
+
+	UFUNCTION()
+	void OnRep_MovementSpeedState();
 	
 	// ─── 专职战斗组件 ───
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -104,6 +167,10 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<ULSThreatComponent> ThreatComponent;
+
+	/** 局部物理受击动画驱动组件（仅在受击瞬间激活上半身物理弹簧，避免干扰正常追击移动） */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UPhysicalAnimationComponent> PhysicalAnimationComponent;
 
 	// ─── 敌人头顶血条组件 ───
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -166,9 +233,107 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Enemy|Audio", meta = (ClampMin = "0.0", UIMin = "0.0"))
 	float HitSoundCooldown = 0.35f;
 
+	// ─── 非致死受击反馈（局部物理受击 + 材质闪白） ───
+	/** 是否开启非致死受击视觉与物理反馈总开关 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback")
+	bool bEnableHitFeedback = true;
+
+	/** 受击反馈触发冷却（秒，默认 0.09 秒；防止霰弹单发多弹丸同帧叠爆鬼畜） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback", meta = (ClampMin = "0.0", UIMin = "0.0"))
+	float HitFeedbackCooldown = 0.09f;
+
+	/** 是否启用基于 PhysicalAnimationComponent 的上半身局部物理受击抽搐 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics")
+	bool bEnablePhysicalHitReact = true;
+
+	/** 局部物理激活起始骨骼（默认 spine_01，保持 pelvis 与双腿继续正常跑动不滑步） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics")
+	FName HitReactRootBoneName = FName(TEXT("spine_01"));
+
+	/** 当命中射线被胶囊体拦截或打到腿部时使用的默认上半身受力骨骼 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics")
+	FName HitReactFallbackBoneName = FName(TEXT("spine_02"));
+
+	/** 受击瞬间施加给受力骨骼的速度冲量（cm/s，忽略骨骼质量以保持各部位受力一致） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", UIMin = "0.0"))
+	float HitImpulseStrength = 520.0f;
+
+	/** 受击冲量附加竖直仰角偏移系数（赋予胸/肩中弹时更明显的一震与仰头感） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float HitImpulseUpwardBias = 0.18f;
+
+	/** 霸体状态（Elite/Boss）下物理受击冲量缩放倍率（0 表示霸体完全不晃，0.25 保留轻微震颤） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SuperArmorImpulseMultiplier = 0.25f;
+
+	/** 局部物理受击从峰值混合权重平滑回正的总持续时间（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.05", UIMin = "0.05"))
+	float HitPhysicsDuration = 0.28f;
+
+	/** 受击瞬间物理动画混合权重峰值（0~1，1 为纯物理弹簧驱动） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float HitPhysicsBlendWeight = 0.85f;
+
+	/** 物理弹簧姿态恢复刚度（越大回弹越快越硬朗，越小越绵软） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "10.0"))
+	float PhysicalOrientationStrength = 1200.0f;
+
+	/** 物理弹簧角速度阻尼（抑制回弹时的余震颤抖） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0"))
+	float PhysicalAngularVelocityStrength = 120.0f;
+
+	/** 物理弹簧最大力矩限制（0 表示不限制上限） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0"))
+	float PhysicalMaxAngularForce = 0.0f;
+
+	/** 是否启用受击瞬间材质闪白 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash")
+	bool bEnableHitFlash = true;
+
+	/** 可选：UE5 原生覆盖闪白材质（SetOverlayMaterial，不修改原模型材质；留空则自动改用动态材质实例驱动 BaseColor 闪白） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash")
+	TObjectPtr<UMaterialInterface> HitFlashOverlayMaterial;
+
+	/** 若配置了 HitFlashOverlayMaterial，可选驱动其中渐隐权重的标量参数名 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash")
+	FName HitFlashOverlayAlphaParamName = FName(TEXT("HitFlashAlpha"));
+
+	/** 未配置 OverlayMaterial 时，动态材质实例回退驱动的向量参数名（适配 M_AnimMan_Default 的 BaseColor） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash")
+	FName HitFlashColorParamName = FName(TEXT("BaseColor"));
+
+	/** 受击闪白目标颜色（可在 BP_Enemy 中按敌人或属性调整，如高亮纯白或微红） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash")
+	FLinearColor HitFlashColor = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+
+	/** 受击材质闪白持续时长（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash", meta = (ClampMin = "0.02", UIMin = "0.02"))
+	float HitFlashDuration = 0.10f;
+
 	/** 死亡音效（击杀倒地时播放） */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Enemy|Death")
 	TObjectPtr<USoundBase> DeathSound;
+
+	// ─── 受击减速兜底配置（当未配置 EnemyDataAsset 时生效） ───
+	/** 未配置数据资产时是否开启受击减速 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement|HitSlow")
+	bool bEnableHitSlowFallback = true;
+
+	/** 未配置数据资产时的默认受击减速倍率（0.65 表示减速 35%） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement|HitSlow", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float DefaultHitSlowMultiplier = 0.65f;
+
+	/** 未配置数据资产时的默认受击减速时长（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement|HitSlow", meta = (ClampMin = "0.05"))
+	float DefaultHitSlowDuration = 0.8f;
+
+	/** 未配置数据资产时的默认霸体减速抗性（0.5 表示霸体使减速幅度减半，1.0 表示完全免疫） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement|HitSlow", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float DefaultSuperArmorSlowResistance = 0.5f;
+
+	/** 任何减速生效时的最低保底移动速度（cm/s，防止多重减速把怪物彻底定死） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement|HitSlow", meta = (ClampMin = "50.0"))
+	float MinSlowedMoveSpeed = 100.0f;
 
 	/** 能量微粒掉落 Niagara 特效（在怪物体表/击杀位置迸发） */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Enemy|Drops")
@@ -194,6 +359,41 @@ protected:
 
 	// 上次播放受击音效的世界时间（负值确保首次受击必然发声）
 	double LastHitSoundTime = -1.0;
+
+	// 受击反馈运行时状态（闪白材质缓存与物理混合计时器）
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> CachedFlashMIDs;
+
+	TArray<FLinearColor> CachedOriginalFlashColors;
+	TArray<bool> CachedFlashColorParamValid;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> OverlayFlashMID;
+
+	FTimerHandle HitFeedbackTimerHandle;
+	double LastHitFeedbackTime = -1.0;
+	double HitFlashStartTime = -1.0;
+	double HitReactStartTime = -1.0;
+	bool bIsHitFlashing = false;
+	bool bIsPhysicalHitReacting = false;
+	bool bPhysicalAnimConfigured = false;
+	bool bHasCachedFlashMaterials = false;
+
+	// 移动速度状态（基础状态与减速通道分离，同步给客户端保持动作/查询一致）
+	UPROPERTY(ReplicatedUsing = OnRep_MovementSpeedState, VisibleInstanceOnly, BlueprintReadOnly, Category = "Enemy|Movement")
+	bool bIsInCombat = false;
+
+	UPROPERTY(ReplicatedUsing = OnRep_MovementSpeedState, VisibleInstanceOnly, BlueprintReadOnly, Category = "Enemy|Movement")
+	float ExternalSpeedMultiplier = 1.0f;
+
+	UPROPERTY(ReplicatedUsing = OnRep_MovementSpeedState, VisibleInstanceOnly, BlueprintReadOnly, Category = "Enemy|Movement")
+	float ActiveHitSlowMultiplier = 1.0f;
+
+	UPROPERTY(ReplicatedUsing = OnRep_MovementSpeedState, VisibleInstanceOnly, BlueprintReadOnly, Category = "Enemy|Movement")
+	float ActiveFieldSlowMultiplier = 1.0f;
+
+	FTimerHandle HitSlowTimerHandle;
+	FTimerHandle FieldSlowTimerHandle;
 
 	void ApplyCorrosionReductionToKiller(AActor* Killer);
 };

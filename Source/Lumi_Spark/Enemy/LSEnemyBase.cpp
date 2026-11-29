@@ -14,12 +14,20 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/WidgetComponent.h"
+#include "PhysicsEngine/PhysicalAnimationComponent.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "TimerManager.h"
 #include "UI/LSFloatingHealthBarWidget.h"
 #include "Engine/DamageEvents.h"
 #include "NiagaraFunctionLibrary.h"
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
+#include "Net/UnrealNetwork.h"
+#include "Weapon/LSElementalField.h"
 
 ALSEnemyBase::ALSEnemyBase()
 {
@@ -31,6 +39,12 @@ ALSEnemyBase::ALSEnemyBase()
 	ElementComponent = CreateDefaultSubobject<ULSElementComponent>(TEXT("ElementComp"));
 	ShieldComponent = CreateDefaultSubobject<ULSShieldComponent>(TEXT("ShieldComp"));
 	ThreatComponent = CreateDefaultSubobject<ULSThreatComponent>(TEXT("ThreatComp"));
+	PhysicalAnimationComponent = CreateDefaultSubobject<UPhysicalAnimationComponent>(TEXT("PhysicalAnimationComp"));
+	if (PhysicalAnimationComponent)
+	{
+		// 延后到 TG_PostPhysics 执行，保证骨骼动画求值与 EndPhysics 混合完全结束后再驱动物理弹簧目标
+		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+	}
 
 	// 头顶血条组件装配（挂载至胶囊体正上方 + 屏幕空间绘制，避免骨骼旋转导致血条歪斜）
 	HealthBarComponent = CreateDefaultSubobject<UWidgetComponent>(TEXT("HealthBarComp"));
@@ -51,6 +65,7 @@ ALSEnemyBase::ALSEnemyBase()
 	if (GetMesh())
 	{
 		GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		GetMesh()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	}
 
 	// 绑定战术 AI 控制器与生成/放置即附身
@@ -69,6 +84,16 @@ ALSEnemyBase::ALSEnemyBase()
 		MoveComp->bUseControllerDesiredRotation = false;
 		MoveComp->RotationRate = FRotator(0.0f, 600.0f, 0.0f); // 敏捷转向角速度（度/秒）
 	}
+}
+
+void ALSEnemyBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	DOREPLIFETIME(ALSEnemyBase, bIsInCombat);
+	DOREPLIFETIME(ALSEnemyBase, ExternalSpeedMultiplier);
+	DOREPLIFETIME(ALSEnemyBase, ActiveHitSlowMultiplier);
+	DOREPLIFETIME(ALSEnemyBase, ActiveFieldSlowMultiplier);
 }
 
 // ILSInteractableInterface 交互接口实现
@@ -166,10 +191,12 @@ bool ALSEnemyBase::ExecuteXenoBlade(AActor* Interactor)
 	// 3. 造成技能穿透伤害
 	HealthComponent->TakeDamage(ExecutionDamage, LSTags::TAG_Damage_Type_Skill, Interactor, Interactor ? Interactor->GetInstigatorController() : nullptr);
 
-	// 非致死处决（精英怪/Boss）触发受击音效
+	// 非致死处决（精英怪/Boss）触发受击音效与局部受击反馈
 	if (!bIsDead && !HealthComponent->IsDead())
 	{
 		TryPlayHitSound();
+		const FVector ExecutionDir = Interactor ? (GetActorLocation() - Interactor->GetActorLocation()).GetSafeNormal() : GetActorForwardVector();
+		TriggerNonLethalHitFeedback(GetActorLocation(), ExecutionDir, HitReactFallbackBoneName);
 	}
 
 	OnXenoBladeExecuted.Broadcast(this, Interactor, ExecutionDamage);
@@ -190,6 +217,28 @@ void ALSEnemyBase::BeginPlay()
 	{
 		MoveComp->bOrientRotationToMovement = true;
 		MoveComp->RotationRate = FRotator(0.0f, 600.0f, 0.0f);
+	}
+
+	// 初始化骨骼网格体物理受击碰撞及受击闪白材质缓存（忽略 Pawn 避免局部物理骨骼反推自身胶囊体）
+	if (USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		MeshComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		MeshComp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		if (bEnablePhysicalHitReact)
+		{
+			MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		}
+	}
+
+	if (PhysicalAnimationComponent)
+	{
+		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+		PhysicalAnimationComponent->SetComponentTickEnabled(false);
+	}
+
+	if (bEnableHitFlash && GetNetMode() != NM_DedicatedServer)
+	{
+		EnsureFlashMaterialsCached();
 	}
 
 	// 1. 确保在单机或服务端必定拥有 AI 控制器附身（防御蓝图拖放放置时丢失 AutoPossessAI）
@@ -229,9 +278,10 @@ void ALSEnemyBase::BeginPlay()
 		{
 			ActiveGameplayTags.AddTag(LSTags::TAG_State_SuperArmor);
 		}
-
-		SetCombatMovementSpeed(false);
 	}
+
+	// 无论是否配置了 DataAsset，均统一初始化基础巡逻移速
+	SetCombatMovementSpeed(false);
 
 	// 4. 装配并初始化头顶常驻绿血条（Dedicated Server 无需构建 UI 控件）
 	if (HealthBarComponent && GetNetMode() != NM_DedicatedServer)
@@ -338,10 +388,18 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 		}
 	}
 
-	// 5. 播放受击音效（非致死且非完全免疫时触发；致死一击由 OnDeath 播放死亡音效，避免双重重叠）
+	// 5. 播放受击音效、受击减速与非致死受击视听/物理反馈（致死一击交由 OnDeath 播放死亡音效与全身布娃娃）
 	if (PostResistanceDamage > 0.0f && !bIsDead && (!HealthComponent || !HealthComponent->IsDead()))
 	{
 		TryPlayHitSound();
+		TriggerNonLethalHitFeedback(LastHitLocation, LastHitDirection, LastHitBoneName);
+
+		// 地面领域持续灼烧等 DoT 不触发子弹级受击减速，其余直接命中均触发受击减速
+		const bool bIsFieldDoT = DamageCauser && DamageCauser->IsA<ALSElementalField>();
+		if (!bIsFieldDoT)
+		{
+			ApplyHitSlow();
+		}
 	}
 
 	// 6. 受击即刻唤醒 AI 索敌与警戒对准（防止被从背后偷袭时发呆）
@@ -367,18 +425,175 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 
 void ALSEnemyBase::SetCombatMovementSpeed(bool bInCombat)
 {
-	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	if (bIsInCombat != bInCombat)
 	{
-		if (EnemyDataAsset)
-		{
-			MoveComp->MaxWalkSpeed = bInCombat ? EnemyDataAsset->CombatRunSpeed : EnemyDataAsset->PatrolWalkSpeed;
-		}
-		else
-		{
-			// 无数据资产时的标准战术移速兜底（交火快跑 460，常态慢巡 200）
-			MoveComp->MaxWalkSpeed = bInCombat ? 460.0f : 200.0f;
-		}
+		bIsInCombat = bInCombat;
 	}
+	UpdateMovementSpeed();
+}
+
+void ALSEnemyBase::SetExternalSpeedMultiplier(float NewMultiplier)
+{
+	ExternalSpeedMultiplier = FMath::Max(0.1f, NewMultiplier);
+	UpdateMovementSpeed();
+}
+
+float ALSEnemyBase::ComputeEffectiveSlowMultiplier(float RawSlowMultiplier) const
+{
+	const float ClampedRaw = FMath::Clamp(RawSlowMultiplier, 0.1f, 1.0f);
+	if (!HasSuperArmor())
+	{
+		return ClampedRaw;
+	}
+
+	const float Resistance = EnemyDataAsset
+		? FMath::Clamp(EnemyDataAsset->SuperArmorSlowResistance, 0.0f, 1.0f)
+		: FMath::Clamp(DefaultSuperArmorSlowResistance, 0.0f, 1.0f);
+
+	// 霸体按抗性比例削减减速幅度（如 35% 减速配 0.5 抗性 -> 实际减速 17.5%）
+	const float EffectiveSlowRatio = (1.0f - ClampedRaw) * (1.0f - Resistance);
+	return FMath::Clamp(1.0f - EffectiveSlowRatio, 0.1f, 1.0f);
+}
+
+void ALSEnemyBase::ApplySlowChannel(float& ChannelMultiplier, FTimerHandle& TimerHandle, FTimerDelegate ClearCallback, float RawMultiplier, float Duration)
+{
+	if (!HasAuthority() || bIsDead || Duration <= 0.0f)
+	{
+		return;
+	}
+
+	const float EffectiveMultiplier = ComputeEffectiveSlowMultiplier(RawMultiplier);
+	if (EffectiveMultiplier >= 1.0f - KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+
+	// 取更强减速倍率并刷新计时，避免弱减速冲掉强减速
+	ChannelMultiplier = FMath::Min(ChannelMultiplier, EffectiveMultiplier);
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().SetTimer(TimerHandle, MoveTemp(ClearCallback), Duration, false);
+	}
+	UpdateMovementSpeed();
+}
+
+void ALSEnemyBase::ClearSlowChannel(float& ChannelMultiplier, FTimerHandle& TimerHandle)
+{
+	ChannelMultiplier = 1.0f;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(TimerHandle);
+	}
+	UpdateMovementSpeed();
+}
+
+void ALSEnemyBase::ApplyHitSlow(float OverrideMultiplier, float OverrideDuration)
+{
+	const bool bSlowEnabled = EnemyDataAsset ? EnemyDataAsset->bEnableHitSlow : bEnableHitSlowFallback;
+	if (!bSlowEnabled)
+	{
+		return;
+	}
+
+	const float RawMultiplier = (OverrideMultiplier > 0.0f)
+		? OverrideMultiplier
+		: (EnemyDataAsset ? EnemyDataAsset->HitSlowMultiplier : DefaultHitSlowMultiplier);
+
+	const float Duration = (OverrideDuration > 0.0f)
+		? OverrideDuration
+		: (EnemyDataAsset ? EnemyDataAsset->HitSlowDuration : DefaultHitSlowDuration);
+
+	ApplySlowChannel(
+		ActiveHitSlowMultiplier,
+		HitSlowTimerHandle,
+		FTimerDelegate::CreateUObject(this, &ALSEnemyBase::ClearHitSlow),
+		RawMultiplier,
+		Duration);
+
+	if (IsSlowed())
+	{
+		UE_LOG(LogTemp, Log, TEXT("[受击减速] %s 移速降至 %.0f cm/s (倍率 %.2f, 持续 %.2fs)"),
+			*GetName(), GetEffectiveMoveSpeed(), ActiveHitSlowMultiplier, Duration);
+		LS_SCREEN_DEBUG(2010, 1.5f, FColor::Cyan,
+			FString::Printf(TEXT("❄️ [受击减速] %s 移速: %.0f cm/s (%.0f%%)"),
+				*GetName(), GetEffectiveMoveSpeed(), ActiveHitSlowMultiplier * 100.0f));
+	}
+}
+
+void ALSEnemyBase::ApplyFieldSlow(float SlowMultiplier, float Duration)
+{
+	ApplySlowChannel(
+		ActiveFieldSlowMultiplier,
+		FieldSlowTimerHandle,
+		FTimerDelegate::CreateUObject(this, &ALSEnemyBase::ClearFieldSlow),
+		SlowMultiplier,
+		Duration);
+}
+
+void ALSEnemyBase::ClearHitSlow()
+{
+	ClearSlowChannel(ActiveHitSlowMultiplier, HitSlowTimerHandle);
+	if (!bIsDead)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[受击减速] %s 受击减速结束，恢复移速 %.0f cm/s"), *GetName(), GetEffectiveMoveSpeed());
+		LS_SCREEN_DEBUG(2010, 1.2f, FColor::Green,
+			FString::Printf(TEXT("✅ [受击减速结束] %s 恢复移速: %.0f cm/s"), *GetName(), GetEffectiveMoveSpeed()));
+	}
+}
+
+void ALSEnemyBase::ClearFieldSlow()
+{
+	ClearSlowChannel(ActiveFieldSlowMultiplier, FieldSlowTimerHandle);
+}
+
+float ALSEnemyBase::GetEffectiveMoveSpeed() const
+{
+	if (const UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		return MoveComp->MaxWalkSpeed;
+	}
+	return 0.0f;
+}
+
+void ALSEnemyBase::UpdateMovementSpeed()
+{
+	if (bIsDead)
+	{
+		return;
+	}
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (!MoveComp)
+	{
+		return;
+	}
+
+	// 1. 计算基础目标移速（巡逻慢走 / 交战快跑）与外部阶段倍率
+	const float RawBaseSpeed = EnemyDataAsset
+		? (bIsInCombat ? EnemyDataAsset->CombatRunSpeed : EnemyDataAsset->PatrolWalkSpeed)
+		: (bIsInCombat ? 460.0f : 200.0f);
+	const float ScaledBaseSpeed = FMath::Max(0.0f, RawBaseSpeed * ExternalSpeedMultiplier);
+
+	// 2. 汇算受击减速与元素领域减速（取最强的减速通道，防止叠乘导致彻底定死）
+	const float CombinedSlow = FMath::Clamp(FMath::Min(ActiveHitSlowMultiplier, ActiveFieldSlowMultiplier), 0.1f, 1.0f);
+	const bool bCurrentlySlowed = CombinedSlow < (1.0f - KINDA_SMALL_NUMBER);
+
+	if (bCurrentlySlowed)
+	{
+		ActiveGameplayTags.AddTag(LSTags::TAG_State_Slowed);
+		const float FloorSpeed = FMath::Min(ScaledBaseSpeed, MinSlowedMoveSpeed);
+		MoveComp->MaxWalkSpeed = FMath::Max(FloorSpeed, ScaledBaseSpeed * CombinedSlow);
+	}
+	else
+	{
+		ActiveGameplayTags.RemoveTag(LSTags::TAG_State_Slowed);
+		MoveComp->MaxWalkSpeed = ScaledBaseSpeed;
+	}
+}
+
+void ALSEnemyBase::OnRep_MovementSpeedState()
+{
+	UpdateMovementSpeed();
 }
 
 void ALSEnemyBase::HandleHealthComponentDeath()
@@ -484,7 +699,25 @@ void ALSEnemyBase::OnDeath(AActor* Killer)
 		DetachFromControllerPendingDestroy();
 	}
 
-	// 9. 物理布娃娃系统（Ragdoll）倒地或播放死亡动画蒙太奇
+	// 9. 清理非致死受击反馈与减速状态（清除残余闪白、减速定时器并解绑物理动画约束）
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(HitFeedbackTimerHandle);
+		World->GetTimerManager().ClearTimer(HitSlowTimerHandle);
+		World->GetTimerManager().ClearTimer(FieldSlowTimerHandle);
+	}
+	ActiveHitSlowMultiplier = 1.0f;
+	ActiveFieldSlowMultiplier = 1.0f;
+	ActiveGameplayTags.RemoveTag(LSTags::TAG_State_Slowed);
+	StopHitFlash();
+	StopPhysicalHitReact();
+	if (PhysicalAnimationComponent)
+	{
+		PhysicalAnimationComponent->SetSkeletalMeshComponent(nullptr);
+	}
+	bPhysicalAnimConfigured = false;
+
+	// 10. 物理布娃娃系统（Ragdoll）倒地或播放死亡动画蒙太奇
 	if (USkeletalMeshComponent* MeshComp = GetMesh())
 	{
 		if (bUseRagdollDeath || !DeathMontage)
@@ -494,6 +727,7 @@ void ALSEnemyBase::OnDeath(AActor* Killer)
 			MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 
 			// 开启骨骼网格体全物理模拟
+			MeshComp->SetAllBodiesPhysicsBlendWeight(1.0f);
 			MeshComp->SetAllBodiesSimulatePhysics(true);
 			MeshComp->SetSimulatePhysics(true);
 			MeshComp->WakeAllRigidBodies();
@@ -643,4 +877,435 @@ void ALSEnemyBase::Multicast_PlayHitSound_Implementation()
 	}
 
 	UGameplayStatics::PlaySoundAtLocation(this, HitSound, GetActorLocation());
+}
+
+void ALSEnemyBase::TriggerNonLethalHitFeedback(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName)
+{
+	if (!bEnableHitFeedback || bIsDead)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 受击反馈独立冷却：防止霰弹同帧多弹丸或极高射速武器在同一瞬间反复重置抽搐
+	const double CurrentTime = World->GetTimeSeconds();
+	if (LastHitFeedbackTime >= 0.0 && (CurrentTime - LastHitFeedbackTime) < static_cast<double>(HitFeedbackCooldown))
+	{
+		return;
+	}
+
+	LastHitFeedbackTime = CurrentTime;
+
+	const FVector SafeDir = HitDirection.IsNearlyZero() ? -GetActorForwardVector() : HitDirection.GetSafeNormal();
+
+	if (HasAuthority())
+	{
+		Multicast_PlayHitFeedback(HitLocation, SafeDir, HitBoneName);
+	}
+	else if (GetNetMode() != NM_DedicatedServer)
+	{
+		PlayLocalHitFeedback(HitLocation, SafeDir, HitBoneName);
+	}
+}
+
+void ALSEnemyBase::Multicast_PlayHitFeedback_Implementation(const FVector_NetQuantize& HitLocation, const FVector_NetQuantizeNormal& HitDirection, FName HitBoneName)
+{
+	if (GetNetMode() == NM_DedicatedServer || bIsDead)
+	{
+		return;
+	}
+
+	PlayLocalHitFeedback(FVector(HitLocation), FVector(HitDirection), HitBoneName);
+}
+
+void ALSEnemyBase::PlayLocalHitFeedback(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName)
+{
+	if (bIsDead || !bEnableHitFeedback)
+	{
+		return;
+	}
+
+	StartHitFlash();
+	StartPhysicalHitReact(HitLocation, HitDirection, HitBoneName);
+
+	if ((bIsHitFlashing || bIsPhysicalHitReacting) && GetWorld())
+	{
+		if (!GetWorld()->GetTimerManager().IsTimerActive(HitFeedbackTimerHandle))
+		{
+			// 仅在受击还原窗口内启动高频插值定时器，还原完毕立即关闭，平时零 Tick 开销
+			GetWorld()->GetTimerManager().SetTimer(HitFeedbackTimerHandle, this, &ALSEnemyBase::UpdateHitFeedback, 0.015f, true);
+		}
+	}
+}
+
+void ALSEnemyBase::EnsureFlashMaterialsCached()
+{
+	if (bHasCachedFlashMaterials || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	if (!MeshComp)
+	{
+		return;
+	}
+
+	bHasCachedFlashMaterials = true;
+
+	if (HitFlashOverlayMaterial)
+	{
+		OverlayFlashMID = UMaterialInstanceDynamic::Create(HitFlashOverlayMaterial, this);
+		return;
+	}
+
+	if (HitFlashColorParamName == NAME_None)
+	{
+		return;
+	}
+
+	const int32 NumMaterials = MeshComp->GetNumMaterials();
+	CachedFlashMIDs.Reserve(NumMaterials);
+	CachedOriginalFlashColors.Reserve(NumMaterials);
+	CachedFlashColorParamValid.Reserve(NumMaterials);
+
+	const FHashedMaterialParameterInfo ParamInfo(HitFlashColorParamName);
+	for (int32 i = 0; i < NumMaterials; ++i)
+	{
+		UMaterialInstanceDynamic* MID = MeshComp->CreateAndSetMaterialInstanceDynamic(i);
+		CachedFlashMIDs.Add(MID);
+
+		FLinearColor OriginalColor = FLinearColor::White;
+		const bool bHasParam = MID && MID->GetVectorParameterValue(ParamInfo, OriginalColor);
+		CachedOriginalFlashColors.Add(OriginalColor);
+		CachedFlashColorParamValid.Add(bHasParam);
+	}
+}
+
+void ALSEnemyBase::StartHitFlash()
+{
+	if (!bEnableHitFlash || bIsDead || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	UWorld* World = GetWorld();
+	if (!MeshComp || !World)
+	{
+		return;
+	}
+
+	EnsureFlashMaterialsCached();
+
+	if (HitFlashOverlayMaterial)
+	{
+		if (!OverlayFlashMID)
+		{
+			OverlayFlashMID = UMaterialInstanceDynamic::Create(HitFlashOverlayMaterial, this);
+		}
+		if (OverlayFlashMID)
+		{
+			if (HitFlashOverlayAlphaParamName != NAME_None)
+			{
+				OverlayFlashMID->SetScalarParameterValue(HitFlashOverlayAlphaParamName, 1.0f);
+			}
+			MeshComp->SetOverlayMaterial(OverlayFlashMID);
+		}
+		else
+		{
+			MeshComp->SetOverlayMaterial(HitFlashOverlayMaterial);
+		}
+		bIsHitFlashing = true;
+	}
+	else if (HitFlashColorParamName != NAME_None)
+	{
+		bool bAppliedAny = false;
+		for (int32 i = 0; i < CachedFlashMIDs.Num(); ++i)
+		{
+			if (CachedFlashColorParamValid.IsValidIndex(i) && CachedFlashColorParamValid[i] && CachedFlashMIDs[i])
+			{
+				CachedFlashMIDs[i]->SetVectorParameterValue(HitFlashColorParamName, HitFlashColor);
+				bAppliedAny = true;
+			}
+		}
+		bIsHitFlashing = bAppliedAny;
+	}
+
+	if (bIsHitFlashing)
+	{
+		HitFlashStartTime = World->GetTimeSeconds();
+	}
+}
+
+void ALSEnemyBase::StartPhysicalHitReact(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName)
+{
+	if (!bEnablePhysicalHitReact || bIsDead || !PhysicalAnimationComponent || HitImpulseStrength <= 0.0f)
+	{
+		return;
+	}
+
+	const float ArmorScale = HasSuperArmor() ? SuperArmorImpulseMultiplier : 1.0f;
+	if (ArmorScale <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	UWorld* World = GetWorld();
+	if (!MeshComp || !World || !MeshComp->GetPhysicsAsset())
+	{
+		return;
+	}
+
+	if (MeshComp->GetBoneIndex(HitReactRootBoneName) == INDEX_NONE)
+	{
+		return;
+	}
+
+	if (!bIsPhysicalHitReacting)
+	{
+		MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		MeshComp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		MeshComp->SetAllBodiesBelowSimulatePhysics(HitReactRootBoneName, true, true);
+
+		if (!bPhysicalAnimConfigured)
+		{
+			FPhysicalAnimationData PhysData;
+			PhysData.bIsLocalSimulation = true;
+			PhysData.OrientationStrength = PhysicalOrientationStrength;
+			PhysData.AngularVelocityStrength = PhysicalAngularVelocityStrength;
+			PhysData.PositionStrength = 0.0f;
+			PhysData.VelocityStrength = 0.0f;
+			PhysData.MaxLinearForce = 0.0f;
+			PhysData.MaxAngularForce = PhysicalMaxAngularForce;
+
+			// 仅首次触发时绑定骨架并创建一次运动学电机约束，避免每次受击重复增删 Prerequisite 与重建约束
+			PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+			PhysicalAnimationComponent->SetSkeletalMeshComponent(MeshComp);
+			PhysicalAnimationComponent->ApplyPhysicalAnimationSettingsBelow(HitReactRootBoneName, PhysData, true);
+			bPhysicalAnimConfigured = true;
+		}
+
+		PhysicalAnimationComponent->SetStrengthMultiplyer(1.0f);
+		PhysicalAnimationComponent->SetComponentTickEnabled(true);
+	}
+
+	MeshComp->SetAllBodiesBelowPhysicsBlendWeight(HitReactRootBoneName, HitPhysicsBlendWeight, false, true);
+	MeshComp->WakeAllRigidBodies();
+
+	FVector ImpulseDir = HitDirection.GetSafeNormal();
+	if (ImpulseDir.IsNearlyZero())
+	{
+		ImpulseDir = -GetActorForwardVector();
+	}
+	ImpulseDir.Z += HitImpulseUpwardBias;
+	ImpulseDir = ImpulseDir.GetSafeNormal();
+
+	const FName TargetBone = ResolveHitReactionBoneName(MeshComp, HitLocation, HitBoneName);
+	const FVector ImpulseVelocity = ImpulseDir * (HitImpulseStrength * ArmorScale);
+	MeshComp->AddImpulse(ImpulseVelocity, TargetBone, true);
+
+	HitReactStartTime = World->GetTimeSeconds();
+	bIsPhysicalHitReacting = true;
+}
+
+void ALSEnemyBase::UpdateHitFeedback()
+{
+	UWorld* World = GetWorld();
+	if (!World || bIsDead)
+	{
+		if (World)
+		{
+			World->GetTimerManager().ClearTimer(HitFeedbackTimerHandle);
+		}
+		StopHitFlash();
+		StopPhysicalHitReact();
+		return;
+	}
+
+	const double Now = World->GetTimeSeconds();
+
+	if (bIsHitFlashing)
+	{
+		const float Elapsed = static_cast<float>(Now - HitFlashStartTime);
+		if (Elapsed >= HitFlashDuration || HitFlashDuration <= KINDA_SMALL_NUMBER)
+		{
+			StopHitFlash();
+		}
+		else
+		{
+			const float Alpha = 1.0f - FMath::Clamp(Elapsed / HitFlashDuration, 0.0f, 1.0f);
+			if (HitFlashOverlayMaterial)
+			{
+				if (OverlayFlashMID && HitFlashOverlayAlphaParamName != NAME_None)
+				{
+					OverlayFlashMID->SetScalarParameterValue(HitFlashOverlayAlphaParamName, Alpha);
+				}
+			}
+			else if (HitFlashColorParamName != NAME_None)
+			{
+				for (int32 i = 0; i < CachedFlashMIDs.Num(); ++i)
+				{
+					if (CachedFlashColorParamValid.IsValidIndex(i) && CachedFlashColorParamValid[i] && CachedFlashMIDs[i])
+					{
+						const FLinearColor BlendedColor = FMath::Lerp(CachedOriginalFlashColors[i], HitFlashColor, Alpha);
+						CachedFlashMIDs[i]->SetVectorParameterValue(HitFlashColorParamName, BlendedColor);
+					}
+				}
+			}
+		}
+	}
+
+	if (bIsPhysicalHitReacting)
+	{
+		const float Elapsed = static_cast<float>(Now - HitReactStartTime);
+		if (Elapsed >= HitPhysicsDuration || HitPhysicsDuration <= KINDA_SMALL_NUMBER)
+		{
+			StopPhysicalHitReact();
+		}
+		else if (USkeletalMeshComponent* MeshComp = GetMesh())
+		{
+			const float Progress = FMath::Clamp(Elapsed / HitPhysicsDuration, 0.0f, 1.0f);
+			const float CurrentWeight = FMath::InterpEaseOut(HitPhysicsBlendWeight, 0.0f, Progress, 2.0f);
+			MeshComp->SetAllBodiesBelowPhysicsBlendWeight(HitReactRootBoneName, CurrentWeight, false, true);
+		}
+	}
+
+	if (!bIsHitFlashing && !bIsPhysicalHitReacting)
+	{
+		World->GetTimerManager().ClearTimer(HitFeedbackTimerHandle);
+	}
+}
+
+void ALSEnemyBase::StopHitFlash()
+{
+	bIsHitFlashing = false;
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	if (!MeshComp)
+	{
+		return;
+	}
+
+	if (HitFlashOverlayMaterial)
+	{
+		if (OverlayFlashMID && HitFlashOverlayAlphaParamName != NAME_None)
+		{
+			OverlayFlashMID->SetScalarParameterValue(HitFlashOverlayAlphaParamName, 0.0f);
+		}
+		MeshComp->SetOverlayMaterial(nullptr);
+	}
+	else if (HitFlashColorParamName != NAME_None)
+	{
+		for (int32 i = 0; i < CachedFlashMIDs.Num(); ++i)
+		{
+			if (CachedFlashColorParamValid.IsValidIndex(i) && CachedFlashColorParamValid[i] && CachedFlashMIDs[i])
+			{
+				CachedFlashMIDs[i]->SetVectorParameterValue(HitFlashColorParamName, CachedOriginalFlashColors[i]);
+			}
+		}
+	}
+}
+
+void ALSEnemyBase::StopPhysicalHitReact()
+{
+	bIsPhysicalHitReacting = false;
+
+	if (PhysicalAnimationComponent)
+	{
+		// 仅关闭电机强度与 Tick，保留约束缓存供下次受击零重建复用（死亡 OnDeath 时再彻底置空）
+		PhysicalAnimationComponent->SetStrengthMultiplyer(0.0f);
+		PhysicalAnimationComponent->SetComponentTickEnabled(false);
+	}
+
+	if (!bIsDead)
+	{
+		if (USkeletalMeshComponent* MeshComp = GetMesh())
+		{
+			if (MeshComp->GetBoneIndex(HitReactRootBoneName) != INDEX_NONE)
+			{
+				MeshComp->SetAllBodiesBelowPhysicsBlendWeight(HitReactRootBoneName, 0.0f, false, true);
+				MeshComp->SetAllBodiesBelowSimulatePhysics(HitReactRootBoneName, false, true);
+			}
+		}
+	}
+}
+
+FName ALSEnemyBase::ResolveHitReactionBoneName(USkeletalMeshComponent* MeshComp, const FVector& HitLocation, FName HitBoneName) const
+{
+	if (!MeshComp || !MeshComp->GetSkeletalMeshAsset() || !MeshComp->GetPhysicsAsset())
+	{
+		return HitReactFallbackBoneName;
+	}
+
+	const UPhysicsAsset* PhysAsset = MeshComp->GetPhysicsAsset();
+	const FReferenceSkeleton& RefSkeleton = MeshComp->GetSkeletalMeshAsset()->GetRefSkeleton();
+	const int32 RootBoneIndex = RefSkeleton.FindBoneIndex(HitReactRootBoneName);
+	if (RootBoneIndex == INDEX_NONE)
+	{
+		return HitReactFallbackBoneName;
+	}
+
+	auto ResolveValidUpperBodyBone = [&](FName CandidateName) -> FName
+	{
+		int32 BoneIndex = RefSkeleton.FindBoneIndex(CandidateName);
+		while (BoneIndex != INDEX_NONE)
+		{
+			const bool bIsAtOrBelowRoot = (BoneIndex == RootBoneIndex) || RefSkeleton.BoneIsChildOf(BoneIndex, RootBoneIndex);
+			if (!bIsAtOrBelowRoot)
+			{
+				return NAME_None;
+			}
+
+			const FName CurrentName = RefSkeleton.GetBoneName(BoneIndex);
+			if (PhysAsset->FindBodyIndex(CurrentName) != INDEX_NONE)
+			{
+				return CurrentName;
+			}
+
+			if (BoneIndex == RootBoneIndex)
+			{
+				break;
+			}
+			BoneIndex = RefSkeleton.GetParentIndex(BoneIndex);
+		}
+		return NAME_None;
+	};
+
+	// 1. 若射线直接命中骨骼（例如霰弹复杂追踪或头骨擦边），优先向上匹配最近的模拟刚体骨骼
+	if (HitBoneName != NAME_None)
+	{
+		const FName ResolvedFromHit = ResolveValidUpperBodyBone(HitBoneName);
+		if (ResolvedFromHit != NAME_None)
+		{
+			return ResolvedFromHit;
+		}
+	}
+
+	// 2. 若射线被胶囊体截胡导致 BoneName 为 None，根据命中点反查最近的带物理体骨骼（打头位置就甩头、打肩位置就耸肩）
+	if (!HitLocation.IsNearlyZero())
+	{
+		const FName ClosestPhysBone = MeshComp->FindClosestBone(HitLocation, nullptr, 0.0f, true);
+		if (ClosestPhysBone != NAME_None)
+		{
+			const FName ResolvedFromLoc = ResolveValidUpperBodyBone(ClosestPhysBone);
+			if (ResolvedFromLoc != NAME_None)
+			{
+				return ResolvedFromLoc;
+			}
+		}
+	}
+
+	// 3. 命中腿部或极端情况时回退至躯干胸腔骨骼（保持下半身腿部奔跑绝对稳定）
+	if (PhysAsset->FindBodyIndex(HitReactFallbackBoneName) != INDEX_NONE)
+	{
+		return HitReactFallbackBoneName;
+	}
+	return HitReactRootBoneName;
 }

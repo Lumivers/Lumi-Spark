@@ -44,6 +44,22 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats|Movement")
 	float CombatRunSpeed = 480.0f;
 
+	// 是否启用受击减速效果
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats|Movement|HitSlow")
+	bool bEnableHitSlow = true;
+
+	// 受击减速移速倍率（0.65 表示保留 65% 移速，即减速 35%）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats|Movement|HitSlow", meta = (ClampMin = "0.1", ClampMax = "1.0", EditCondition = "bEnableHitSlow"))
+	float HitSlowMultiplier = 0.65f;
+
+	// 受击减速持续时长（秒，连续受击时刷新计时）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats|Movement|HitSlow", meta = (ClampMin = "0.05", EditCondition = "bEnableHitSlow"))
+	float HitSlowDuration = 0.8f;
+
+	// 霸体状态对减速效果的抗性（0.0 = 吃满减速，0.5 = 减速幅度减半，1.0 = 完全免疫减速）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats|Movement|HitSlow", meta = (ClampMin = "0.0", ClampMax = "1.0", EditCondition = "bEnableHitSlow"))
+	float SuperArmorSlowResistance = 0.5f;
+
 	// 固有是否自带霸体 (Boss / 重盾兵开启)
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Stats")
 	bool bDefaultSuperArmor = false;

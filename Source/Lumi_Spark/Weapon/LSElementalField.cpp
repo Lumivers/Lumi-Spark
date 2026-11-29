@@ -3,6 +3,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Element/LSElementComponent.h"
+#include "Enemy/LSEnemyBase.h"
 #include "Core/LSEventBus.h"
 #include "Engine/World.h"
 #include "Engine/DamageEvents.h"
@@ -105,11 +106,16 @@ void ALSElementalField::HandlePeriodicTick()
 				TargetElemComp->ApplyElement(FieldInstigator ? FieldInstigator : this, ElementTag, ELSElementGauge::Light);
 			}
 
-			if (ACharacter* VictimChar = Cast<ACharacter>(Victim))
+			if (ALSEnemyBase* EnemyVictim = Cast<ALSEnemyBase>(Victim))
+			{
+				// 通过统一领域减速通道施加冰冻减速，离开领域后自动到期恢复原速
+				EnemyVictim->ApplyFieldSlow(IceSlowMultiplier, TickInterval + 0.15f);
+			}
+			else if (ACharacter* VictimChar = Cast<ACharacter>(Victim))
 			{
 				if (UCharacterMovementComponent* MoveComp = VictimChar->GetCharacterMovement())
 				{
-					// 降低移速并在此次 Tick 后自动恢复保底
+					// 非 Enemy 角色的兜底减速处理
 					MoveComp->MaxWalkSpeed = FMath::Max(150.0f, MoveComp->MaxWalkSpeed * IceSlowMultiplier);
 				}
 			}

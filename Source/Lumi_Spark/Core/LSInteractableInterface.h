@@ -24,6 +24,9 @@ public:
 	
 	//获取交互浮窗文本提示
 	virtual FText GetInteractPrompt(AActor* Interactor) const = 0;
+
+	// 获取不可交互时的说明提示（默认为空；当 CanInteract 为 false 但仍需提示原因时由子类覆盖）
+	virtual FText GetUnavailablePrompt(AActor* Interactor) const { return FText::GetEmpty(); }
 	
 	/**
 	 * 所需长按蓄力时长（秒）
