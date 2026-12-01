@@ -29,6 +29,8 @@
 #include "Enemy/LSEnemyBase.h"
 #include "Enemy/LSEnemyDataAsset.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundConcurrency.h"
 
 namespace
 {
@@ -123,6 +125,7 @@ void ALSWeaponBase::StartFire()
 			}
 			else
 			{
+				TryPlayEmptyFireSound();
 				LS_SCREEN_DEBUG(-1, 2.0f, FColor::Red, TEXT("❌ 备弹彻底耗尽！已无弹药！"));
 			}
 		}
@@ -262,13 +265,62 @@ void ALSWeaponBase::FireOnce()
 	Server_Fire(MuzzleLocation, TraceEnd, bIsADS);
 }
 
+void ALSWeaponBase::PlayWeaponSoundAtLocation(USoundBase* Sound, const FVector& Location, float VolumeMultiplier, float PitchMultiplier) const
+{
+	if (!Sound || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	// 本地玩家自己的武器动作音走 2D 播放，彻底避免第三人称相机被角色自身遮挡触发低通滤闷
+	if (const APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+	{
+		if (OwnerPawn->IsLocallyControlled() && Location.Equals(GetActorLocation(), 10.0f))
+		{
+			UGameplayStatics::PlaySound2D(this, Sound, VolumeMultiplier, PitchMultiplier);
+			return;
+		}
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		UGameplayStatics::PlaySoundAtLocation(
+			World,
+			Sound,
+			Location,
+			VolumeMultiplier,
+			PitchMultiplier,
+			0.0f,
+			WeaponSoundAttenuation,
+			WeaponSoundConcurrency
+		);
+	}
+}
+
+void ALSWeaponBase::TryPlayEmptyFireSound()
+{
+	if (!EmptyFireSound || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		const double Now = World->GetTimeSeconds();
+		if (LastEmptyFireSoundTime >= 0.0 && (Now - LastEmptyFireSoundTime) < static_cast<double>(EmptyFireSoundCooldown))
+		{
+			return;
+		}
+		LastEmptyFireSoundTime = Now;
+	}
+
+	PlayWeaponSoundAtLocation(EmptyFireSound, GetActorLocation(), 1.0f, FMath::FRandRange(0.97f, 1.03f));
+}
+
 void ALSWeaponBase::PlayLocalFireEffects(bool bIsADS)
 {
-	// 播放枪声
-	if (FireSound)
-	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FireSound, GetActorLocation());
-	}
+	// 本地玩家开火声走无遮挡播放，保持原汁原味清脆音色（仅 ±2% 极微音高变化防机械感）
+	PlayWeaponSoundAtLocation(FireSound, GetActorLocation(), 1.0f, FMath::FRandRange(0.98f, 1.02f));
 	
 	// 播放枪口火光粒子（优先 Niagara，备用 Cascade，自适应挂载组件与插槽）
 	FName MatchedSocket = NAME_None;
@@ -403,10 +455,7 @@ void ALSWeaponBase::Multicast_FireEffects_Implementation(const FVector_NetQuanti
 	ApplyProceduralRecoilKick(false);
 	
 	// 其他远端客户端播放枪声与火光
-	if (FireSound)
-	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), FireSound, GetActorLocation());
-	}
+	PlayWeaponSoundAtLocation(FireSound, GetActorLocation(), 1.0f, FMath::FRandRange(0.96f, 1.04f));
 
 	FName MatchedSocket = NAME_None;
 	USceneComponent* AttachComp = GetMuzzleAttachComponent(MatchedSocket);
@@ -630,10 +679,7 @@ void ALSWeaponBase::Reload()
 	if (!CanReload()) return;
 	StopFire();
 	
-	if (ReloadSound)
-	{
-		UGameplayStatics::PlaySoundAtLocation(this, ReloadSound, GetActorLocation());
-	}
+	PlayWeaponSoundAtLocation(ReloadSound, GetActorLocation());
 	
 	// 动态获取换弹倍率，动作按比例加速播放！
 	const float AnimSpeed = GetReloadSpeedMultiplier();
@@ -683,6 +729,7 @@ void ALSWeaponBase::FinishReload()
 
 	OnAmmoChanged.Broadcast(CurrentAmmo, MagazineSize, CurrentReserveAmmo);
 	OnReloadEnd.Broadcast();
+	Multicast_ReloadCompleteSound();
 
 	// 如果换弹前玩家一直长按开火键，换弹完成后自动无缝继续全自动射击！
 	if (bWantsToFire && CanFire() && FireMode == ELSFireMode::FullAuto)
@@ -709,6 +756,11 @@ void ALSWeaponBase::FinishReload()
 		const float TimeBetweenShots = 60.f / FireRate;
 		GetWorldTimerManager().SetTimer(FireTimerHandle, this, &ALSWeaponBase::FireOnce, TimeBetweenShots, true);
 	}
+}
+
+void ALSWeaponBase::Multicast_ReloadCompleteSound_Implementation()
+{
+	PlayWeaponSoundAtLocation(ReloadCompleteSound, GetActorLocation());
 }
 
 bool ALSWeaponBase::CanFire() const
@@ -954,13 +1006,14 @@ void ALSWeaponBase::ExecuteImpactEffects(const FHitResult& Hit, bool bPlaySound)
 		// 2. 播放肉体入肉音效（多弹丸霰弹等场景可由调用方去重控制 bPlaySound）
 		if (bPlaySound)
 		{
+			const float ImpactPitch = FMath::FRandRange(0.94f, 1.06f);
 			if (FleshImpactSound)
 			{
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), FleshImpactSound, Hit.ImpactPoint);
+				PlayWeaponSoundAtLocation(FleshImpactSound, Hit.ImpactPoint, 1.0f, ImpactPitch);
 			}
 			else if (ImpactSound)
 			{
-				UGameplayStatics::PlaySoundAtLocation(GetWorld(), ImpactSound, Hit.ImpactPoint);
+				PlayWeaponSoundAtLocation(ImpactSound, Hit.ImpactPoint, 1.0f, ImpactPitch);
 			}
 		}
 
@@ -984,7 +1037,7 @@ void ALSWeaponBase::ExecuteImpactEffects(const FHitResult& Hit, bool bPlaySound)
 	// 2. 播放撞击音效
 	if (bPlaySound && ImpactSound)
 	{
-		UGameplayStatics::PlaySoundAtLocation(GetWorld(), ImpactSound, Hit.ImpactPoint);
+		PlayWeaponSoundAtLocation(ImpactSound, Hit.ImpactPoint, 1.0f, FMath::FRandRange(0.94f, 1.06f));
 	}
 
 	// 3. 在击中表面附着弹孔贴花（支持最多同时存在 MaxDecalCount 个弹孔，先进先出循环复用）
@@ -1238,6 +1291,27 @@ void ALSWeaponBase::InitializeFromDataAsset(const ULSWeaponDataAsset* InDataAsse
 	{
 		ImpactDecalMaterial = InDataAsset->ImpactDecalMaterial.LoadSynchronous();
 	}
+
+	// 软引用音频装配（若数据资产配置了对应音效，优先覆写；保留未配置项的蓝图默认值）
+	auto ResolveSoftSound = [](const TSoftObjectPtr<USoundBase>& SoftPtr, TObjectPtr<USoundBase>& OutPtr)
+	{
+		if (SoftPtr.IsValid())
+		{
+			OutPtr = SoftPtr.Get();
+		}
+		else if (!SoftPtr.IsNull())
+		{
+			OutPtr = SoftPtr.LoadSynchronous();
+		}
+	};
+
+	ResolveSoftSound(InDataAsset->FireSound, FireSound);
+	ResolveSoftSound(InDataAsset->ReloadSound, ReloadSound);
+	ResolveSoftSound(InDataAsset->ReloadCompleteSound, ReloadCompleteSound);
+	ResolveSoftSound(InDataAsset->EmptyFireSound, EmptyFireSound);
+	ResolveSoftSound(InDataAsset->EquipSound, EquipSound);
+	ResolveSoftSound(InDataAsset->ImpactSound, ImpactSound);
+	ResolveSoftSound(InDataAsset->FleshImpactSound, FleshImpactSound);
 
 	// 广播一次弹药更新，确保 HUD 同步
 	OnAmmoChanged.Broadcast(CurrentAmmo, MagazineSize, CurrentReserveAmmo);

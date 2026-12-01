@@ -6,6 +6,7 @@
 #include "GameFramework/Character.h"
 #include "Character/LSCharacterBase.h"
 #include "Net/UnrealNetwork.h"
+#include "Kismet/GameplayStatics.h"
 
 ULSWeaponComponent::ULSWeaponComponent()
 {
@@ -219,6 +220,7 @@ void ULSWeaponComponent::EquipPrimaryWeapon()
 	CurrentWeapon = PrimaryWeapon;
 	CurrentWeaponIndex = 0;
 	OnWeaponChanged.Broadcast(CurrentWeapon);
+	PlaySwitchWeaponSound(CurrentWeapon);
 
 	LS_SCREEN_DEBUG(5512, 2.0f, FColor::Orange, TEXT("🔫 已切换至主武器 [1 号位]"));
 }
@@ -240,6 +242,7 @@ void ULSWeaponComponent::EquipSecondaryWeapon()
 	CurrentWeapon = SecondaryWeapon;
 	CurrentWeaponIndex = 1;
 	OnWeaponChanged.Broadcast(CurrentWeapon);
+	PlaySwitchWeaponSound(CurrentWeapon);
 
 	LS_SCREEN_DEBUG(5512, 2.0f, FColor::Cyan, TEXT("🔫 已切换至副武器 [2 号位]"));
 }
@@ -276,8 +279,38 @@ void ULSWeaponComponent::OnRep_CurrentWeapon(ALSWeaponBase* OldWeapon)
 	if (CurrentWeapon)
 	{
 		AttachWeaponToSocket(CurrentWeapon, HandSocketName);
+		if (CurrentWeapon != OldWeapon)
+		{
+			PlaySwitchWeaponSound(CurrentWeapon);
+		}
 	}
 	OnWeaponChanged.Broadcast(CurrentWeapon);
+}
+
+void ULSWeaponComponent::PlaySwitchWeaponSound(const ALSWeaponBase* TargetWeapon) const
+{
+	if (!TargetWeapon || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USoundBase* SoundToPlay = TargetWeapon->GetEquipSound() ? TargetWeapon->GetEquipSound() : DefaultSwitchWeaponSound.Get();
+	if (!SoundToPlay)
+	{
+		return;
+	}
+
+	if (const APawn* OwnerPawn = Cast<APawn>(GetOwner()))
+	{
+		if (OwnerPawn->IsLocallyControlled())
+		{
+			UGameplayStatics::PlaySound2D(this, SoundToPlay);
+		}
+		else
+		{
+			UGameplayStatics::PlaySoundAtLocation(this, SoundToPlay, OwnerPawn->GetActorLocation());
+		}
+	}
 }
 
 // 注册同步属性

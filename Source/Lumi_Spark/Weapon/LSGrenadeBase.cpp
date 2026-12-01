@@ -23,7 +23,13 @@ ALSGrenadeBase::ALSGrenadeBase()
     // 1. 物理碰撞球体（RootComponent）
     CollisionComp = CreateDefaultSubobject<USphereComponent>(TEXT("SphereComp"));
     CollisionComp->InitSphereRadius(14.0f);
-    CollisionComp->SetCollisionProfileName(TEXT("Projectile"));
+    // 工程未配置 "Projectile" 碰撞预设，直接显式设置物理阻挡通道，防止手雷穿透场景与敌人
+    CollisionComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    CollisionComp->SetCollisionObjectType(ECC_WorldDynamic);
+    CollisionComp->SetCollisionResponseToAllChannels(ECR_Block);
+    CollisionComp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+    CollisionComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+    CollisionComp->SetNotifyRigidBodyCollision(true);
     CollisionComp->SetWalkableSlopeOverride(FWalkableSlopeOverride(WalkableSlope_Unwalkable, 0.f));
     CollisionComp->CanCharacterStepUpOn = ECB_No;
     CollisionComp->OnComponentHit.AddDynamic(this, &ALSGrenadeBase::OnProjectileHit);

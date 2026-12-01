@@ -9,6 +9,7 @@ class UBoxComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 class USoundBase;
+class USoundAttenuation;
 class UNiagaraSystem;
 class UParticleSystem;
 
@@ -33,6 +34,7 @@ public:
 	virtual FText GetInteractPrompt(AActor* Interactor) const override;
 	virtual FText GetUnavailablePrompt(AActor* Interactor) const override;
 	virtual float GetInteractDuration(AActor* Interactor) const override { return InteractDuration; }
+	virtual void OnInteractStart(AActor* Interactor) override;
 	virtual void OnInteractComplete(AActor* Interactor) override;
 
 	// ─── 补给点状态查询 ───
@@ -96,8 +98,16 @@ protected:
 	bool bHideMeshWhenDepleted = false;
 
 	// ─── 视听反馈资源 ───
+	/** 开始长按补给箱时的开箱提示音 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Supply|Effects")
+	TObjectPtr<USoundBase> SupplyStartSound;
+
+	/** 补给完成瞬间音效 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Supply|Effects")
 	TObjectPtr<USoundBase> SupplySound;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Supply|Effects")
+	TObjectPtr<USoundAttenuation> SupplySoundAttenuation;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Supply|Effects")
 	TObjectPtr<UNiagaraSystem> SupplyNiagara;

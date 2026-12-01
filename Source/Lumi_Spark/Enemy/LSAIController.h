@@ -27,6 +27,7 @@ public:
 
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
+	virtual void OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResult& Result) override;
 
 	// 感知组件全局更新回调
 	UFUNCTION()
@@ -36,9 +37,22 @@ public:
 	UFUNCTION(BlueprintPure, Category = "AI")
 	AActor* GetTargetActor() const;
 
+	// 强制锁定目标并进入战斗追击状态（供生成点刷怪后立即接敌）
+	UFUNCTION(BlueprintCallable, Category = "AI")
+	void ForceAggroTarget(AActor* Target);
+
 protected:
 	// 动态决议最高仇恨目标并写入黑板
 	void UpdateBestTarget();
+
+	// 统一应用锁定目标、黑板写入与战斗追击状态
+	void ApplyCombatTarget(AActor* Target);
+
+	// 周期性检查追击路径与高低差平台边缘脱困（无行为树兜底模式使用）
+	void HandleChaseMonitorTick();
+
+	// 当位于高台且导航网格与目标断开时，尝试朝目标方向跃下台面
+	bool TryLedgeDropTowardTarget(AActor* Target);
 
 	// 5秒脱失记忆计时到期处理
 	void HandleLoseSightExpired();
@@ -75,7 +89,14 @@ protected:
 
 private:
 	FTimerHandle LoseSightTimerHandle;
+	FTimerHandle ChaseMonitorTimerHandle;
+
+	// 最近一次触发高台跃下的世界时间（防止短时间重复起跳）
+	double LastLedgeDropTime = -10.0;
 
 	// 弱引用被控制的敌人 Pawn
 	TWeakObjectPtr<ALSEnemyBase> ControlledEnemy;
+
+	// 弱引用当前原生追击目标（兜底移动模式使用）
+	TWeakObjectPtr<AActor> CurrentChaseTarget;
 };

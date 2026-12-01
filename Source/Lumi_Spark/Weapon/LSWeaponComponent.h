@@ -6,6 +6,7 @@
 #include "LSWeaponComponent.generated.h"
 
 class ALSWeaponBase;
+class USoundBase;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLSWeaponChanged, ALSWeaponBase*, NewWeapon);
 
@@ -71,6 +72,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Classes", meta = (DisplayName = "默认副武器类 (2号位)"))
 	TSubclassOf<ALSWeaponBase> DefaultSecondaryClass;
 
+	// 默认切枪音效（当目标武器未单独配置 EquipSound 时回退使用）
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Audio")
+	TObjectPtr<USoundBase> DefaultSwitchWeaponSound;
+
 protected:
 	// 运行时实例化的主副武器 Actor 指针
 	UPROPERTY(Replicated)
@@ -95,4 +100,5 @@ protected:
 private:
 	ALSWeaponBase* SpawnWeapon(TSubclassOf<ALSWeaponBase> WeaponClass);
 	void AttachWeaponToSocket(ALSWeaponBase* Weapon, FName SocketName);
+	void PlaySwitchWeaponSound(const ALSWeaponBase* TargetWeapon) const;
 };

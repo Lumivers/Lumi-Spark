@@ -50,7 +50,8 @@ enum class ELSCrosshairStyle : uint8
 	ClassicCross = 0	UMETA(DisplayName = "战术四向十字（突击步枪/冲锋枪）"),
 	ShotgunCircle = 1	UMETA(DisplayName = "战术霰弹环形（重型霰弹枪）"),
 	DotOnly = 2			UMETA(DisplayName = "高精狙击单点（狙击步枪）"),
-	None = 3			UMETA(DisplayName = "无准星")
+	None = 3			UMETA(DisplayName = "无准星"),
+	LauncherBracket = 4	UMETA(DisplayName = "榴弹测距括弧（榴弹发射器）")
 };
 
 //战斗伤害上下文（用于攻击判定，暴击结算与伤害广播）

@@ -9,6 +9,7 @@
 #include "Character/LSEnergyComponent.h"
 #include "Character/LSCharacterBase.h"
 #include "Core/LSEventBus.h"
+#include "Core/LSGameState.h"
 #include "Core/LSPlayerController.h"
 #include "Extraction/ULSCorrosionComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -28,6 +29,7 @@
 #include "DrawDebugHelpers.h"
 #include "Net/UnrealNetwork.h"
 #include "Weapon/LSElementalField.h"
+#include "Sound/SoundAttenuation.h"
 
 ALSEnemyBase::ALSEnemyBase()
 {
@@ -83,6 +85,8 @@ ALSEnemyBase::ALSEnemyBase()
 		MoveComp->bOrientRotationToMovement = true; // 随寻路移动速度方向自动转向
 		MoveComp->bUseControllerDesiredRotation = false;
 		MoveComp->RotationRate = FRotator(0.0f, 600.0f, 0.0f); // 敏捷转向角速度（度/秒）
+		MoveComp->MaxStepHeight = 45.0f;
+		MoveComp->SetWalkableFloorAngle(50.0f);
 	}
 }
 
@@ -264,20 +268,25 @@ void ALSEnemyBase::BeginPlay()
 		HealthComponent->OnHealthChanged.AddDynamic(this, &ALSEnemyBase::HandleHealthChanged);
 	}
 
-	// 3. 从 EnemyDataAsset 资产初始化属性与抗性
+	// 3. 从 EnemyDataAsset 资产初始化属性与抗性，并接入多人联机动态血量缩放
+	const float DynamicHealthMult = HasAuthority() ? ALSGameState::GetCurrentHealthMultiplier(this) : 1.0f;
 	if (EnemyDataAsset)
 	{
 		CachedResistances = EnemyDataAsset->Resistances;
 
-		if (HealthComponent)
+		if (HealthComponent && HasAuthority())
 		{
-			HealthComponent->InitializeHealth(EnemyDataAsset->MaxHealth);
+			HealthComponent->InitializeHealth(EnemyDataAsset->MaxHealth * DynamicHealthMult);
 		}
 
 		if (EnemyDataAsset->bDefaultSuperArmor)
 		{
 			ActiveGameplayTags.AddTag(LSTags::TAG_State_SuperArmor);
 		}
+	}
+	else if (HealthComponent && HasAuthority() && !FMath::IsNearlyEqual(DynamicHealthMult, 1.0f))
+	{
+		HealthComponent->InitializeHealth(HealthComponent->GetMaxHealth() * DynamicHealthMult);
 	}
 
 	// 无论是否配置了 DataAsset，均统一初始化基础巡逻移速
@@ -414,9 +423,7 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 
 		if (ActualTarget)
 		{
-			AIC->SetFocus(ActualTarget);
-			AIC->MoveToActor(ActualTarget, 150.0f);
-			SetCombatMovementSpeed(true);
+			AIC->ForceAggroTarget(ActualTarget);
 		}
 	}
 
@@ -664,7 +671,7 @@ void ALSEnemyBase::OnDeath(AActor* Killer)
 	// 4. 播放死亡音效（Dedicated Server 跳过本地音频）
 	if (DeathSound && GetNetMode() != NM_DedicatedServer)
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, DeathSound, GetActorLocation());
+		UGameplayStatics::PlaySoundAtLocation(this, DeathSound, GetActorLocation(), 1.0f, 1.0f, 0.0f, EnemySoundAttenuation);
 	}
 
 	// 5. 全局事件总线广播击杀事件（供 HUD、任务与搜打撤战后结算系统订阅）
@@ -865,7 +872,7 @@ void ALSEnemyBase::TryPlayHitSound()
 	}
 	else if (GetNetMode() != NM_DedicatedServer)
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, HitSound, GetActorLocation());
+		UGameplayStatics::PlaySoundAtLocation(this, HitSound, GetActorLocation(), 1.0f, FMath::FRandRange(0.95f, 1.05f), 0.0f, EnemySoundAttenuation);
 	}
 }
 
@@ -876,7 +883,7 @@ void ALSEnemyBase::Multicast_PlayHitSound_Implementation()
 		return;
 	}
 
-	UGameplayStatics::PlaySoundAtLocation(this, HitSound, GetActorLocation());
+	UGameplayStatics::PlaySoundAtLocation(this, HitSound, GetActorLocation(), 1.0f, FMath::FRandRange(0.95f, 1.05f), 0.0f, EnemySoundAttenuation);
 }
 
 void ALSEnemyBase::TriggerNonLethalHitFeedback(const FVector& HitLocation, const FVector& HitDirection, FName HitBoneName)

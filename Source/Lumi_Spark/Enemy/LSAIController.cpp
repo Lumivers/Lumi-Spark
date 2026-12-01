@@ -9,6 +9,11 @@
 #include "BehaviorTree/BehaviorTreeComponent.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BehaviorTree/BehaviorTree.h"
+#include "NavigationSystem.h"
+#include "NavigationPath.h"
+#include "Navigation/PathFollowingComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "TimerManager.h"
 
 ALSAIController::ALSAIController()
 {
@@ -81,7 +86,28 @@ void ALSAIController::OnUnPossess()
 	}
 
 	GetWorldTimerManager().ClearTimer(LoseSightTimerHandle);
+	GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
+	CurrentChaseTarget = nullptr;
 	Super::OnUnPossess();
+}
+
+void ALSAIController::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResult& Result)
+{
+	Super::OnMoveCompleted(RequestID, Result);
+
+	if (BrainComponent && BrainComponent->IsRunning())
+	{
+		return;
+	}
+
+	if (!ControlledEnemy.IsValid() || ControlledEnemy->IsDead() || !CurrentChaseTarget.IsValid())
+	{
+		return;
+	}
+
+	AActor* Target = CurrentChaseTarget.Get();
+	TryLedgeDropTowardTarget(Target);
+	// 不在 OnMoveCompleted 回调栈内同步重发 MoveToActor，交由 ChaseMonitorTimerHandle 下一周期异步续接，彻底杜绝 AIModule 同步重入栈溢出
 }
 
 void ALSAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus Stimulus)
@@ -155,38 +181,196 @@ void ALSAIController::UpdateBestTarget()
 
 	if (BestTarget)
 	{
-		// 1. 视线焦点对准目标（转头/举枪朝向玩家）
-		SetFocus(BestTarget);
+		ApplyCombatTarget(BestTarget);
+	}
+}
 
-		// 2. 写入黑板（若黑板已初始化）
-		if (Blackboard)
+void ALSAIController::ForceAggroTarget(AActor* Target)
+{
+	if (!Target)
+	{
+		return;
+	}
+
+	if (ControlledEnemy.IsValid())
+	{
+		if (ULSThreatComponent* ThreatComp = ControlledEnemy->GetThreatComponent())
 		{
-			Blackboard->SetValueAsObject(LSBlackboardKeys::TargetActor, BestTarget);
-			Blackboard->SetValueAsName(LSBlackboardKeys::AIState, FName(TEXT("Combat")));
-
-			if (ControlledEnemy.IsValid())
-			{
-				const float Dist = FVector::Dist(ControlledEnemy->GetActorLocation(), BestTarget->GetActorLocation());
-				Blackboard->SetValueAsFloat(LSBlackboardKeys::DistanceToTarget, Dist);
-			}
+			ThreatComp->AddThreatFromDamage(Target, 10.0f, false);
 		}
+	}
 
-		// 3. 驱动敌人切换至战斗跑步移速
+	ApplyCombatTarget(Target);
+}
+
+void ALSAIController::ApplyCombatTarget(AActor* Target)
+{
+	if (!Target)
+	{
+		return;
+	}
+
+	// 1. 视线焦点对准目标（转头/举枪朝向玩家）
+	SetFocus(Target);
+
+	// 2. 写入黑板（若黑板已初始化）
+	if (Blackboard)
+	{
+		Blackboard->SetValueAsObject(LSBlackboardKeys::TargetActor, Target);
+		Blackboard->SetValueAsName(LSBlackboardKeys::AIState, FName(TEXT("Combat")));
+
 		if (ControlledEnemy.IsValid())
 		{
-			ControlledEnemy->SetCombatMovementSpeed(true);
+			const float Dist = FVector::Dist(ControlledEnemy->GetActorLocation(), Target->GetActorLocation());
+			Blackboard->SetValueAsFloat(LSBlackboardKeys::DistanceToTarget, Dist);
 		}
+	}
 
-		// 4. 原生战术行为兜底：若未挂接/未运行行为树，直接驱动 MoveToActor 贴身逼近（近战 120cm 距离）
-		if (!BrainComponent || !BrainComponent->IsRunning())
+	// 3. 驱动敌人切换至战斗跑步移速
+	if (ControlledEnemy.IsValid())
+	{
+		ControlledEnemy->SetCombatMovementSpeed(true);
+	}
+
+	// 4. 原生战术行为兜底：若未挂接/未运行行为树，直接驱动 MoveToActor 贴身逼近（近战 120cm 距离）
+	if (!BrainComponent || !BrainComponent->IsRunning())
+	{
+		CurrentChaseTarget = Target;
+		MoveToActor(Target, 120.0f);
+
+		if (!GetWorldTimerManager().IsTimerActive(ChaseMonitorTimerHandle))
 		{
-			MoveToActor(BestTarget, 120.0f);
+			GetWorldTimerManager().SetTimer(ChaseMonitorTimerHandle, this, &ALSAIController::HandleChaseMonitorTick, 0.35f, true);
 		}
 	}
 }
 
+void ALSAIController::HandleChaseMonitorTick()
+{
+	if (!ControlledEnemy.IsValid() || ControlledEnemy->IsDead() || !CurrentChaseTarget.IsValid())
+	{
+		GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
+		return;
+	}
+
+	if (BrainComponent && BrainComponent->IsRunning())
+	{
+		GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
+		return;
+	}
+
+	AActor* Target = CurrentChaseTarget.Get();
+	if (TryLedgeDropTowardTarget(Target))
+	{
+		return;
+	}
+
+	// 落地或停滞后自动续接寻路，避免跳过平台后停在地面原地发呆
+	if (GetMoveStatus() == EPathFollowingStatus::Idle)
+	{
+		if (const UCharacterMovementComponent* MoveComp = ControlledEnemy->GetCharacterMovement())
+		{
+			if (MoveComp->IsMovingOnGround() &&
+				FVector::DistSquared2D(ControlledEnemy->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(160.0f))
+			{
+				MoveToActor(Target, 120.0f);
+			}
+		}
+	}
+}
+
+bool ALSAIController::TryLedgeDropTowardTarget(AActor* Target)
+{
+	UWorld* World = GetWorld();
+	if (!World || !Target || !ControlledEnemy.IsValid() || ControlledEnemy->IsDead())
+	{
+		return false;
+	}
+
+	UCharacterMovementComponent* MoveComp = ControlledEnemy->GetCharacterMovement();
+	if (!MoveComp || !MoveComp->IsMovingOnGround())
+	{
+		return false;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	if ((Now - LastLedgeDropTime) < 1.5)
+	{
+		return false;
+	}
+
+	const FVector EnemyLoc = ControlledEnemy->GetActorLocation();
+	const FVector TargetLoc = Target->GetActorLocation();
+
+	// 仅在敌人明显高于目标（> 60cm）且水平距离未贴近时考虑跳台脱困
+	if ((EnemyLoc.Z - TargetLoc.Z) <= 60.0f)
+	{
+		return false;
+	}
+
+	const FVector Delta2D(TargetLoc.X - EnemyLoc.X, TargetLoc.Y - EnemyLoc.Y, 0.0f);
+	if (Delta2D.SizeSquared() <= FMath::Square(140.0f))
+	{
+		return false;
+	}
+
+	// 只有当 NavMesh 路径本身断开（Partial/无效）时才跃下；若有斜坡通路则优先正常走斜坡
+	if (UNavigationSystemV1* NavSys = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World))
+	{
+		if (UNavigationPath* NavPath = NavSys->FindPathToActorSynchronously(World, EnemyLoc, Target))
+		{
+			if (NavPath->IsValid() && !NavPath->IsPartial())
+			{
+				return false;
+			}
+		}
+	}
+
+	const FVector Dir2D = Delta2D.GetSafeNormal();
+	FCollisionQueryParams QueryParams;
+	QueryParams.AddIgnoredActor(ControlledEnemy.Get());
+	QueryParams.AddIgnoredActor(Target);
+
+	// 1. 前方胸口高度无实体墙阻挡
+	FHitResult ForwardHit;
+	const FVector ForwardProbeEnd = EnemyLoc + Dir2D * 115.0f;
+	if (World->LineTraceSingleByChannel(ForwardHit, EnemyLoc, ForwardProbeEnd, ECC_Visibility, QueryParams))
+	{
+		return false;
+	}
+
+	// 2. 前方地面存在明显落差（确认已抵达高台边缘且下方有可着陆地面）
+	FHitResult GroundHit;
+	const FVector DownEnd = ForwardProbeEnd - FVector(0.0f, 0.0f, 800.0f);
+	if (!World->LineTraceSingleByChannel(GroundHit, ForwardProbeEnd, DownEnd, ECC_Visibility, QueryParams))
+	{
+		return false;
+	}
+
+	if (GroundHit.ImpactPoint.Z >= EnemyLoc.Z - 45.0f)
+	{
+		return false;
+	}
+
+	// 必须先写入冷却时间戳再调用 StopMovement()，因为 StopMovement 会同步触发 OnMoveCompleted 回调
+	LastLedgeDropTime = Now;
+	if (GetMoveStatus() != EPathFollowingStatus::Idle)
+	{
+		StopMovement();
+	}
+
+	const FVector LaunchVelocity = Dir2D * 420.0f + FVector(0.0f, 0.0f, 220.0f);
+	ControlledEnemy->LaunchCharacter(LaunchVelocity, true, true);
+
+	UE_LOG(LogTemp, Log, TEXT("[AI脱困] %s 处于高台断层边缘 (高差 %.0fcm)，主动跃下追击 %s"),
+		*ControlledEnemy->GetName(), EnemyLoc.Z - TargetLoc.Z, *Target->GetName());
+	return true;
+}
+
 void ALSAIController::HandleLoseSightExpired()
 {
+	GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
+	CurrentChaseTarget = nullptr;
 	ClearFocus(EAIFocusPriority::Gameplay);
 	StopMovement();
 

@@ -9,6 +9,18 @@ class UBoxComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 class ALSPlayerController;
+class USoundBase;
+class USoundAttenuation;
+
+UENUM()
+enum class ELSExtractionAudioCue : uint8
+{
+	Start,
+	CountdownTick,
+	Canceled,
+	Success,
+	Activated
+};
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLSExtractionPointStateChanged, bool, bIsActive, const FText&, Reason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnLSExtractionProgressUpdated, ALSPlayerController*, PlayerController, float, Progress, float, RemainingTime);
@@ -51,6 +63,30 @@ public:
 	/** 是否为一次性撤离点（首个玩家/小队撤离后自动关闭通道） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Extraction")
 	bool bSingleUse = false;
+
+	// ─── 撤离点音效槽位 ───
+	/** 踏入撤离区开始读条提示音 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Extraction|Audio")
+	TObjectPtr<USoundBase> ExtractionStartSound;
+
+	/** 读条每秒倒计时蜂鸣音（最后 3 秒自动升高音调） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Extraction|Audio")
+	TObjectPtr<USoundBase> ExtractionTickSound;
+
+	/** 中途离开或倒地中断撤离提示音 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Extraction|Audio")
+	TObjectPtr<USoundBase> ExtractionCancelSound;
+
+	/** 撤离成功结算音效 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Extraction|Audio")
+	TObjectPtr<USoundBase> ExtractionSuccessSound;
+
+	/** 撤离点被外部机关开启时的全图/信标提示音 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Extraction|Audio")
+	TObjectPtr<USoundBase> ExtractionActivatedSound;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Extraction|Audio")
+	TObjectPtr<USoundAttenuation> ExtractionSoundAttenuation;
 
 	// ─── 外部机关控制与查询接口 ───
 
@@ -106,9 +142,14 @@ protected:
 	/** 执行指定玩家的权威结算与带出 */
 	void CompleteExtractionForPlayer(ALSPlayerController* PC);
 
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_PlayExtractionAudio(AActor* TargetPawn, ELSExtractionAudioCue Cue, float PitchMultiplier = 1.0f);
+
 private:
 	// 正在该撤离点读条的玩家及其已累计停留时长（仅在服务器维护）
 	TMap<TWeakObjectPtr<ALSPlayerController>, float> ExtractingPlayers;
+	// 记录各玩家上次播放每秒蜂鸣的整数秒，避免 Tick 重复播音
+	TMap<TWeakObjectPtr<ALSPlayerController>, int32> LastCountdownSecondMap;
 
 	/** 辅助获取 Pawn 对应的 PlayerController */
 	static ALSPlayerController* GetPlayerControllerFromActor(AActor* Actor);

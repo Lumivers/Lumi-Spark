@@ -12,6 +12,8 @@ class ULSRecoilComponent;
 class ULSWeaponDataAsset;
 class UNiagaraSystem;
 class UCameraShakeBase;
+class USoundAttenuation;
+class USoundConcurrency;
 
 //武器通用委托
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnLSAmmoChanged, int32, CurrentAmmo, int32, MagazineSize, int32, ReserveAmmo);
@@ -112,6 +114,7 @@ public:
 	FORCEINLINE float GetTracerRibbonLength() const { return TracerRibbonLength; }
 	FORCEINLINE bool IsDirectTraceEndTimingEnabled() const { return bUseDirectTraceEndTiming; }
 	FORCEINLINE bool IsWeaponDebugDrawEnabled() const { return bEnableWeaponDebugDraw; }
+	FORCEINLINE USoundBase* GetEquipSound() const { return EquipSound; }
 	
 	FORCEINLINE float GetSpreadRatio() const 
 	{ 
@@ -164,10 +167,34 @@ protected:
 	//开火音效
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
 	TObjectPtr<USoundBase> FireSound;
-	
+
 	//换弹音效
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
 	TObjectPtr<USoundBase> ReloadSound;
+
+	// 换弹完成上膛声效（在弹药填入完成瞬间触发）
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+	TObjectPtr<USoundBase> ReloadCompleteSound;
+
+	// 空弹匣扣扳机咔哒声（无弹且无法换弹时触发）
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+	TObjectPtr<USoundBase> EmptyFireSound;
+
+	// 空枪提示音最小触发冷却（秒，防止按住或连续点击炸耳）
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects", meta = (ClampMin = "0.05"))
+	float EmptyFireSoundCooldown = 0.22f;
+
+	// 掏枪/切换至该武器时播放的音效
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
+	TObjectPtr<USoundBase> EquipSound;
+
+	// 武器 3D 空间衰减资产（留空则自动尝试加载 /Game/Audio/AttenuationPresets/ATT_Default）
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects|Audio")
+	TObjectPtr<USoundAttenuation> WeaponSoundAttenuation;
+
+	// 武器音效并发限制（防止高射速/霰弹多弹丸同帧叠音爆音）
+	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects|Audio")
+	TObjectPtr<USoundConcurrency> WeaponSoundConcurrency;
 	
 	// 枪口火光粒子 (Niagara，优先使用)
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Effects")
@@ -432,6 +459,7 @@ protected:
 
 	// 上一次实际开火的世界时间（用于统一校验半自动与全自动的 FireRate 冷却）
 	double LastFireTime = -100.0;
+	double LastEmptyFireSoundTime = -100.0;
 	
 	// 程序化枪身位移与旋转偏移
 	FVector CurrentRecoilKickLoc = FVector::ZeroVector;
@@ -478,6 +506,16 @@ protected:
 	//4，服务端权威换弹RPC（扣除储备弹药、广播换弹动画与音效）
 	UFUNCTION(Server, Reliable, WithValidation)
 	void Server_Reload();
+
+	// 服务端多播换弹完成上膛音效
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_ReloadCompleteSound();
+
+	// 统一带衰减与并发控制的武器 3D 音效播放辅助
+	void PlayWeaponSoundAtLocation(USoundBase* Sound, const FVector& Location, float VolumeMultiplier = 1.0f, float PitchMultiplier = 1.0f) const;
+
+	// 播放空枪提示音（带冷却节流）
+	void TryPlayEmptyFireSound();
 	
 	//完成换弹逻辑
 	virtual void FinishReload();

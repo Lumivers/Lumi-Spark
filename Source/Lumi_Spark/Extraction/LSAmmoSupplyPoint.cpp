@@ -12,6 +12,7 @@
 #include "Character/LSCharacterBase.h"
 #include "Weapon/LSWeaponComponent.h"
 #include "Core/LSDebugHelpers.h"
+#include "Sound/SoundAttenuation.h"
 
 ALSAmmoSupplyPoint::ALSAmmoSupplyPoint()
 {
@@ -169,6 +170,14 @@ FText ALSAmmoSupplyPoint::GetUnavailablePrompt(AActor* Interactor) const
 	return FText::GetEmpty();
 }
 
+void ALSAmmoSupplyPoint::OnInteractStart(AActor* Interactor)
+{
+	if (SupplyStartSound && GetNetMode() != NM_DedicatedServer)
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, SupplyStartSound, GetActorLocation() + FVector(0.0f, 0.0f, 45.0f), 1.0f, 1.0f, 0.0f, SupplySoundAttenuation);
+	}
+}
+
 void ALSAmmoSupplyPoint::OnInteractComplete(AActor* Interactor)
 {
 	if (!HasAuthority() || !CanInteract(Interactor))
@@ -322,7 +331,7 @@ void ALSAmmoSupplyPoint::Multicast_PlaySupplyFeedback_Implementation(AActor* Int
 	const FVector EffectLoc = GetActorLocation() + FVector(0.0f, 0.0f, 45.0f);
 	if (SupplySound)
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, SupplySound, EffectLoc);
+		UGameplayStatics::PlaySoundAtLocation(this, SupplySound, EffectLoc, 1.0f, 1.0f, 0.0f, SupplySoundAttenuation);
 	}
 	if (SupplyNiagara)
 	{

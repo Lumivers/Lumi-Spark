@@ -17,6 +17,7 @@ class UPhysicalAnimationComponent;
 class UAnimMontage;
 class UNiagaraSystem;
 class USoundBase;
+class USoundAttenuation;
 class UParticleSystem;
 class UWidgetComponent;
 class UMaterialInterface;
@@ -69,6 +70,10 @@ public:
 	// 减速状态查询
 	UFUNCTION(BlueprintPure, Category = "Enemy|State")
 	bool IsSlowed() const { return ActiveGameplayTags.HasTag(LSTags::TAG_State_Slowed); }
+
+	// 死亡状态查询
+	UFUNCTION(BlueprintPure, Category = "Enemy|State")
+	bool IsDead() const { return bIsDead; }
 
 	// 移速切换（巡逻慢走 / 交火快跑，保留当前减速与外部倍率）
 	UFUNCTION(BlueprintCallable, Category = "Enemy|Movement")
@@ -232,6 +237,10 @@ protected:
 	/** 受击音效冷却时间（秒，默认 0.35 秒；防止高射速武器或霰弹单发多弹丸连续触发） */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Enemy|Audio", meta = (ClampMin = "0.0", UIMin = "0.0"))
 	float HitSoundCooldown = 0.35f;
+
+	/** 敌人音效 3D 空间衰减配置（留空则自动加载项目 ATT_Default） */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Enemy|Audio")
+	TObjectPtr<USoundAttenuation> EnemySoundAttenuation;
 
 	// ─── 非致死受击反馈（局部物理受击 + 材质闪白） ───
 	/** 是否开启非致死受击视觉与物理反馈总开关 */

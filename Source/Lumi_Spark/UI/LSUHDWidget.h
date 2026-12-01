@@ -237,6 +237,43 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Shotgun")
 	FLinearColor ShotgunCircleColor = FLinearColor(1.0f, 1.0f, 1.0f, 0.9f);
 
+	// ─── 榴弹发射器测距括弧准星配置 (ELSCrosshairStyle::LauncherBracket) ───
+	// 是否显示中心瞄准点
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher")
+	bool bShowLauncherCenterDot = true;
+
+	// 榴弹准星腰射基础半宽（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "12.0"))
+	float LauncherHipfireBaseRadius = 26.0f;
+
+	// 榴弹准星腰射最大半宽（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "16.0"))
+	float LauncherHipfireMaxRadius = 46.0f;
+
+	// 榴弹准星开镜基础半宽（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "10.0"))
+	float LauncherADSBaseRadius = 18.0f;
+
+	// 榴弹准星开镜最大半宽（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "12.0"))
+	float LauncherADSMaxRadius = 30.0f;
+
+	// 榴弹括弧竖向半高（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "6.0"))
+	float LauncherBracketHalfHeight = 14.0f;
+
+	// 榴弹括弧内折翼长度（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "2.0"))
+	float LauncherBracketWingLength = 6.0f;
+
+	// 榴弹准星线条粗细（像素）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher", meta = (ClampMin = "1.0", ClampMax = "6.0"))
+	float LauncherCrosshairThickness = 2.0f;
+
+	// 榴弹准星颜色（默认暖白微橙，呼应爆破武器）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Crosshair|Launcher")
+	FLinearColor LauncherCrosshairColor = FLinearColor(1.0f, 0.92f, 0.80f, 0.92f);
+
 	// 命中音效最小触发间隔（秒，防止霰弹 8 弹丸同帧命中叠音炸耳）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitMarker", meta = (ClampMin = "0.0"))
 	float HitSoundCooldown = 0.04f;
@@ -273,6 +310,10 @@ protected:
 	// 暴击/爆头跳字颜色（亮金橙，醒目不遮挡准星）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
 	FLinearColor DamagePopCritColor = FLinearColor(1.0f, 0.82f, 0.16f, 1.0f);
+
+	// 增幅元素反应（融化/蒸发）跳字颜色（灼热赤橙，便于区分反应大数字）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
+	FLinearColor DamagePopReactionColor = FLinearColor(1.0f, 0.38f, 0.08f, 1.0f);
 
 	// 跳字生成随机散布半径（X: 水平半径 cm, Y: 竖直高度附加随机范围 cm）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
@@ -375,6 +416,22 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "HUD|Audio")
 	TObjectPtr<USoundBase> HitHeadshotSound;
 
+	// 击杀敌人确认提示音（本地玩家完成击杀时播放）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "HUD|Audio")
+	TObjectPtr<USoundBase> KillConfirmSound;
+
+	// 连杀升调重置时间窗口（秒）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Audio", meta = (ClampMin = "0.5"))
+	float KillComboResetTime = 4.5f;
+
+	// 每次连杀递增的音高步长（0 表示关闭连杀升调）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Audio", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+	float KillComboPitchStep = 0.08f;
+
+	// 连杀升调最高音高上限
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Audio", meta = (ClampMin = "1.0", ClampMax = "2.0"))
+	float MaxKillComboPitch = 1.40f;
+
 	// 组件直连回调
 	UFUNCTION()
 	void HandleHealthChanged(float CurrentHealth, float MaxHealth, bool bIsDamage);
@@ -405,6 +462,9 @@ private:
 	
 	UFUNCTION()
 	void HandleDamageDealt(const FLSDamageContext& DamageContext);
+
+	UFUNCTION()
+	void HandleEnemyKilled(AActor* Victim, AActor* Killer);
 
 private:
 	UPROPERTY(Transient)
@@ -445,6 +505,8 @@ private:
 
 	FText CachedExtractionPointName;
 	double LastHitSoundTime = -1.0;
+	double LastKillTime = -100.0;
+	int32 CurrentKillCombo = 0;
 
 	// 按生成顺序排列的存活伤害跳字队列（索引 0 为最早生成，超出 MaxDamagePopCount 时优先淘汰）
 	UPROPERTY(Transient)

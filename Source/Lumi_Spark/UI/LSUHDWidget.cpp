@@ -49,6 +49,7 @@ void ULSHUDWidget::NativeConstruct()
 	if (ULSEventBus* EventBus = ULSEventBus::Get(this))
 	{
 		EventBus->OnDamageDealt.AddDynamic(this, &ULSHUDWidget::HandleDamageDealt);
+		EventBus->OnEnemyKilled.AddDynamic(this, &ULSHUDWidget::HandleEnemyKilled);
 		EventBus->OnRaidWiped.AddDynamic(this, &ULSHUDWidget::HandleGlobalRaidWiped);
 	}
 }
@@ -66,6 +67,7 @@ void ULSHUDWidget::NativeDestruct()
 	if (ULSEventBus* EventBus = ULSEventBus::Get(this))
 	{
 		EventBus->OnDamageDealt.RemoveDynamic(this, &ULSHUDWidget::HandleDamageDealt);
+		EventBus->OnEnemyKilled.RemoveDynamic(this, &ULSHUDWidget::HandleEnemyKilled);
 		EventBus->OnRaidWiped.RemoveDynamic(this, &ULSHUDWidget::HandleGlobalRaidWiped);
 	}
 	
@@ -216,12 +218,26 @@ void ULSHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 		}
 	}
 
-	// 3. 基础静止间距与连射热度扩散（依据当前武器准星形态切换经典十字或霰弹圆形半径）：
-	const bool bIsShotgunCircle = (CurrentBoundWeapon && CurrentBoundWeapon->GetCrosshairStyle() == ELSCrosshairStyle::ShotgunCircle);
-	const float ActiveHipBase = bIsShotgunCircle ? ShotgunHipfireBaseRadius : HipfireBaseSpreadGap;
-	const float ActiveHipMax = bIsShotgunCircle ? ShotgunHipfireMaxRadius : HipfireMaxSpreadGap;
-	const float ActiveADSBase = bIsShotgunCircle ? ShotgunADSBaseRadius : ADSBaseSpreadGap;
-	const float ActiveADSMax = bIsShotgunCircle ? ShotgunADSMaxRadius : ADSMaxSpreadGap;
+	// 3. 基础静止间距与连射热度扩散（依据当前武器准星形态统一切换参数）：
+	const ELSCrosshairStyle ActiveStyle = CurrentBoundWeapon ? CurrentBoundWeapon->GetCrosshairStyle() : ELSCrosshairStyle::ClassicCross;
+	float ActiveHipBase = HipfireBaseSpreadGap;
+	float ActiveHipMax = HipfireMaxSpreadGap;
+	float ActiveADSBase = ADSBaseSpreadGap;
+	float ActiveADSMax = ADSMaxSpreadGap;
+	if (ActiveStyle == ELSCrosshairStyle::ShotgunCircle)
+	{
+		ActiveHipBase = ShotgunHipfireBaseRadius;
+		ActiveHipMax = ShotgunHipfireMaxRadius;
+		ActiveADSBase = ShotgunADSBaseRadius;
+		ActiveADSMax = ShotgunADSMaxRadius;
+	}
+	else if (ActiveStyle == ELSCrosshairStyle::LauncherBracket)
+	{
+		ActiveHipBase = LauncherHipfireBaseRadius;
+		ActiveHipMax = LauncherHipfireMaxRadius;
+		ActiveADSBase = LauncherADSBaseRadius;
+		ActiveADSMax = LauncherADSMaxRadius;
+	}
 
 	const float BaseMin = bIsADS ? ActiveADSBase : ActiveHipBase;
 	const float BaseMax = bIsADS ? ActiveADSMax : ActiveHipMax;
@@ -336,12 +352,13 @@ void ULSHUDWidget::BindToWeapon(ALSWeaponBase* Weapon)
 		CurrentBoundWeapon->OnAmmoChanged.AddDynamic(this, &ULSHUDWidget::HandleAmmoChanged);
 		OnAmmoUpdated(CurrentBoundWeapon->GetCurrentAmmo(), CurrentBoundWeapon->GetMagazineSize(), CurrentBoundWeapon->GetCurrentReserveAmmo());
 
-		// 依据新换上的武器准星形态，自适应调整四向线条与中心点可见性（霰弹圆环由 NativePaint 绘制，隐藏四向直条）
+		// 依据新换上的武器准星形态，自适应调整四向线条与中心点可见性（霰弹圆环与榴弹括弧由 NativePaint 绘制，隐藏四向直条）
 		const ELSCrosshairStyle Style = CurrentBoundWeapon->GetCrosshairStyle();
 		const bool bShowCrossLines = bEnableProceduralCrosshair && (Style == ELSCrosshairStyle::ClassicCross);
 		const bool bShowDot = bEnableProceduralCrosshair && (
 			(Style == ELSCrosshairStyle::DotOnly) ||
 			(Style == ELSCrosshairStyle::ShotgunCircle && bShowShotgunCenterDot) ||
+			(Style == ELSCrosshairStyle::LauncherBracket && bShowLauncherCenterDot) ||
 			(Style == ELSCrosshairStyle::ClassicCross && bShowCenterDot));
 
 		const ESlateVisibility LinesVis = bShowCrossLines ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
@@ -353,16 +370,24 @@ void ULSHUDWidget::BindToWeapon(ALSWeaponBase* Weapon)
 		if (Crosshair_Right) Crosshair_Right->SetVisibility(LinesVis);
 		if (Crosshair_CenterDot) Crosshair_CenterDot->SetVisibility(DotVis);
 
-		// 切枪时立即同步准星初始半径，避免从步枪切霰弹时圆环从小点慢悠悠放大
-		const bool bIsShotgunCircle = (Style == ELSCrosshairStyle::ShotgunCircle);
+		// 切枪时立即同步准星初始半径，避免从步枪切重武器时半径慢悠悠放大
 		bool bIsADS = false;
 		if (BoundCharacter && BoundCharacter->GetCameraComponent())
 		{
 			bIsADS = BoundCharacter->GetCameraComponent()->IsADS();
 		}
-		CurrentSpreadGap = bIsShotgunCircle
-			? (bIsADS ? ShotgunADSBaseRadius : ShotgunHipfireBaseRadius)
-			: (bIsADS ? ADSBaseSpreadGap : HipfireBaseSpreadGap);
+		if (Style == ELSCrosshairStyle::ShotgunCircle)
+		{
+			CurrentSpreadGap = bIsADS ? ShotgunADSBaseRadius : ShotgunHipfireBaseRadius;
+		}
+		else if (Style == ELSCrosshairStyle::LauncherBracket)
+		{
+			CurrentSpreadGap = bIsADS ? LauncherADSBaseRadius : LauncherHipfireBaseRadius;
+		}
+		else
+		{
+			CurrentSpreadGap = bIsADS ? ADSBaseSpreadGap : HipfireBaseSpreadGap;
+		}
 	}
 	
 	OnWeaponSwitched(CurrentBoundWeapon);
@@ -407,45 +432,126 @@ void ULSHUDWidget::HandleDamageDealt(const FLSDamageContext& DamageContext)
 	SpawnFloatingDamagePop(DamageContext);
 }
 
+void ULSHUDWidget::HandleEnemyKilled(AActor* Victim, AActor* Killer)
+{
+	if (!KillConfirmSound || !Killer)
+	{
+		return;
+	}
+
+	APawn* OwningPawn = GetOwningPlayerPawn();
+	if (!OwningPawn)
+	{
+		return;
+	}
+
+	// Killer 可能是玩家 Pawn 本身，也可能是武器/手雷（其 Owner 才是玩家 Pawn）
+	if (Killer == OwningPawn || Killer->GetOwner() == OwningPawn)
+	{
+		float ComboPitch = 1.0f;
+		if (const UWorld* World = GetWorld())
+		{
+			const double Now = World->GetTimeSeconds();
+			if (LastKillTime >= 0.0 && (Now - LastKillTime) <= static_cast<double>(KillComboResetTime))
+			{
+				CurrentKillCombo++;
+			}
+			else
+			{
+				CurrentKillCombo = 1;
+			}
+			LastKillTime = Now;
+			ComboPitch = FMath::Clamp(1.0f + static_cast<float>(CurrentKillCombo - 1) * KillComboPitchStep, 1.0f, MaxKillComboPitch);
+		}
+
+		UGameplayStatics::PlaySound2D(this, KillConfirmSound, 1.0f, ComboPitch);
+	}
+}
+
 int32 ULSHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
 	int32 MaxLayer = Super::NativePaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 
-	if (bEnableProceduralCrosshair && CurrentBoundWeapon && CurrentBoundWeapon->GetCrosshairStyle() == ELSCrosshairStyle::ShotgunCircle)
+	if (bEnableProceduralCrosshair && CurrentBoundWeapon)
 	{
+		const ELSCrosshairStyle Style = CurrentBoundWeapon->GetCrosshairStyle();
 		const FVector2f Center = FVector2f(AllottedGeometry.GetLocalSize()) * 0.5f;
-		const float Radius = FMath::Max(6.0f, CurrentSpreadGap);
-		const int32 Segments = FMath::Max(4, ShotgunCircleSegmentsPerArc);
-		const float HalfSpanDeg = FMath::Max(5.0f, 45.0f - (ShotgunCircleArcGapDegrees * 0.5f));
 
-		// 在 0° / 90° / 180° / 270° 四个象限绘制四段圆弧，在 45° 对角线处留白以配合 HitMarker 闪烁
-		static const float QuadrantCentersDeg[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
-		for (int32 ArcIdx = 0; ArcIdx < 4; ++ArcIdx)
+		if (Style == ELSCrosshairStyle::ShotgunCircle)
 		{
-			const float StartDeg = QuadrantCentersDeg[ArcIdx] - HalfSpanDeg;
-			const float EndDeg = QuadrantCentersDeg[ArcIdx] + HalfSpanDeg;
+			const float Radius = FMath::Max(6.0f, CurrentSpreadGap);
+			const int32 Segments = FMath::Max(4, ShotgunCircleSegmentsPerArc);
+			const float HalfSpanDeg = FMath::Max(5.0f, 45.0f - (ShotgunCircleArcGapDegrees * 0.5f));
 
-			TArray<FVector2f> ArcPoints;
-			ArcPoints.Reserve(Segments + 1);
-			for (int32 Seg = 0; Seg <= Segments; ++Seg)
+			// 在 0° / 90° / 180° / 270° 四个象限绘制四段圆弧，在 45° 对角线处留白以配合 HitMarker 闪烁
+			static const float QuadrantCentersDeg[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
+			for (int32 ArcIdx = 0; ArcIdx < 4; ++ArcIdx)
 			{
-				const float Alpha = static_cast<float>(Seg) / static_cast<float>(Segments);
-				const float AngleRad = FMath::DegreesToRadians(FMath::Lerp(StartDeg, EndDeg, Alpha));
-				ArcPoints.Emplace(Center.X + FMath::Cos(AngleRad) * Radius, Center.Y + FMath::Sin(AngleRad) * Radius);
-			}
+				const float StartDeg = QuadrantCentersDeg[ArcIdx] - HalfSpanDeg;
+				const float EndDeg = QuadrantCentersDeg[ArcIdx] + HalfSpanDeg;
 
-			FSlateDrawElement::MakeLines(
-				OutDrawElements,
-				MaxLayer + 1,
-				AllottedGeometry.ToPaintGeometry(),
-				MoveTemp(ArcPoints),
-				ESlateDrawEffect::None,
-				ShotgunCircleColor,
-				true,
-				ShotgunCircleThickness
-			);
+				TArray<FVector2f> ArcPoints;
+				ArcPoints.Reserve(Segments + 1);
+				for (int32 Seg = 0; Seg <= Segments; ++Seg)
+				{
+					const float Alpha = static_cast<float>(Seg) / static_cast<float>(Segments);
+					const float AngleRad = FMath::DegreesToRadians(FMath::Lerp(StartDeg, EndDeg, Alpha));
+					ArcPoints.Emplace(Center.X + FMath::Cos(AngleRad) * Radius, Center.Y + FMath::Sin(AngleRad) * Radius);
+				}
+
+				FSlateDrawElement::MakeLines(
+					OutDrawElements,
+					MaxLayer + 1,
+					AllottedGeometry.ToPaintGeometry(),
+					MoveTemp(ArcPoints),
+					ESlateDrawEffect::None,
+					ShotgunCircleColor,
+					true,
+					ShotgunCircleThickness
+				);
+			}
+			MaxLayer += 1;
 		}
-		MaxLayer += 1;
+		else if (Style == ELSCrosshairStyle::LauncherBracket)
+		{
+			const float HalfW = FMath::Max(10.0f, CurrentSpreadGap);
+			const float HalfH = LauncherBracketHalfHeight;
+			const float Wing = LauncherBracketWingLength;
+
+			auto DrawLineStrip = [&](TArray<FVector2f>&& Points)
+			{
+				FSlateDrawElement::MakeLines(
+					OutDrawElements,
+					MaxLayer + 1,
+					AllottedGeometry.ToPaintGeometry(),
+					MoveTemp(Points),
+					ESlateDrawEffect::None,
+					LauncherCrosshairColor,
+					true,
+					LauncherCrosshairThickness
+				);
+			};
+
+			// 左右对称测距括弧 [  ·  ]
+			DrawLineStrip({
+				FVector2f(Center.X - HalfW + Wing, Center.Y - HalfH),
+				FVector2f(Center.X - HalfW, Center.Y - HalfH),
+				FVector2f(Center.X - HalfW, Center.Y + HalfH),
+				FVector2f(Center.X - HalfW + Wing, Center.Y + HalfH)
+			});
+			DrawLineStrip({
+				FVector2f(Center.X + HalfW - Wing, Center.Y - HalfH),
+				FVector2f(Center.X + HalfW, Center.Y - HalfH),
+				FVector2f(Center.X + HalfW, Center.Y + HalfH),
+				FVector2f(Center.X + HalfW - Wing, Center.Y + HalfH)
+			});
+
+			// 抛物线弹道下坠参考刻度线
+			DrawLineStrip({ FVector2f(Center.X - 6.0f, Center.Y + 12.0f), FVector2f(Center.X + 6.0f, Center.Y + 12.0f) });
+			DrawLineStrip({ FVector2f(Center.X - 3.5f, Center.Y + 21.0f), FVector2f(Center.X + 3.5f, Center.Y + 21.0f) });
+
+			MaxLayer += 1;
+		}
 	}
 
 	return MaxLayer;
@@ -849,18 +955,19 @@ void ULSHUDWidget::SpawnFloatingDamagePop(const FLSDamageContext& DamageContext)
 		return;
 	}
 
-	const bool bIsCrit = DamageContext.bIsHeadshot || DamageContext.bIsCritical;
+	const bool bIsReaction = DamageContext.bIsReactionDamage;
+	const bool bIsCrit = DamageContext.bIsHeadshot || DamageContext.bIsCritical || bIsReaction;
 	const int32 RoundedDamage = FMath::Max(1, FMath::RoundToInt(DamageContext.FinalDamage));
 	const FString PopText = bIsCrit
 		? FString::Printf(TEXT("%d!"), RoundedDamage)
 		: FString::Printf(TEXT("%d"), RoundedDamage);
 
 	FSlateFontInfo FontInfo = TextWidget->GetFont();
-	FontInfo.Size = bIsCrit ? DamagePopCritFontSize : DamagePopNormalFontSize;
+	FontInfo.Size = bIsReaction ? (DamagePopCritFontSize + 2) : (bIsCrit ? DamagePopCritFontSize : DamagePopNormalFontSize);
 	TextWidget->SetFont(FontInfo);
 	TextWidget->SetText(FText::FromString(PopText));
 
-	const FLinearColor BaseColor = bIsCrit ? DamagePopCritColor : DamagePopNormalColor;
+	const FLinearColor BaseColor = bIsReaction ? DamagePopReactionColor : (bIsCrit ? DamagePopCritColor : DamagePopNormalColor);
 	TextWidget->SetColorAndOpacity(FSlateColor(BaseColor));
 
 	FLSHUDDamagePopEntry NewEntry;

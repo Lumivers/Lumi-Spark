@@ -141,6 +141,18 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
 	TSoftObjectPtr<USoundBase> ReloadSound;
 
+	// 换弹完成上膛咔嚓声
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
+	TSoftObjectPtr<USoundBase> ReloadCompleteSound;
+
+	// 空弹匣扣扳机咔哒声
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
+	TSoftObjectPtr<USoundBase> EmptyFireSound;
+
+	// 切枪/拔枪声效
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
+	TSoftObjectPtr<USoundBase> EquipSound;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Effects")
 	TSoftObjectPtr<UParticleSystem> MuzzleFlashFX;
 

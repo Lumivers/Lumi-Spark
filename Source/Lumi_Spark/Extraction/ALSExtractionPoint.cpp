@@ -11,6 +11,8 @@
 #include "Character/LSCharacterBase.h"
 #include "Extraction/ULSCorrosionComponent.h"
 #include "Extraction/ULSBackpackComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundAttenuation.h"
 
 ALSExtractionPoint::ALSExtractionPoint()
 {
@@ -84,10 +86,16 @@ void ALSExtractionPoint::SetExtractionActive(bool bNewActive, const FText& Reaso
 				if (ALSPlayerController* PC = Pair.Key.Get())
 				{
 					PC->Client_OnExtractionCountdownCanceled();
+					Multicast_PlayExtractionAudio(PC->GetPawn(), ELSExtractionAudioCue::Canceled, 1.0f);
 				}
 			}
 			ExtractingPlayers.Empty();
+			LastCountdownSecondMap.Empty();
 			SetActorTickEnabled(false);
+		}
+		else
+		{
+			Multicast_PlayExtractionAudio(nullptr, ELSExtractionAudioCue::Activated, 1.0f);
 		}
 
 		OnExtractionStateChanged.Broadcast(bIsActive, Reason);
@@ -134,10 +142,12 @@ void ALSExtractionPoint::HandleTriggerBeginOverlap(UPrimitiveComponent* Overlapp
 	if (!ExtractingPlayers.Contains(PC))
 	{
 		ExtractingPlayers.Add(PC, 0.0f);
+		LastCountdownSecondMap.Add(PC, FMath::CeilToInt(ExtractionDuration));
 		SetActorTickEnabled(true);
 
 		PC->Client_OnExtractionCountdownStarted(ExtractionPointName, ExtractionDuration);
 		OnExtractionProgressUpdated.Broadcast(PC, 0.0f, ExtractionDuration);
+		Multicast_PlayExtractionAudio(Char, ELSExtractionAudioCue::Start, 1.0f);
 	}
 }
 
@@ -152,8 +162,10 @@ void ALSExtractionPoint::HandleTriggerEndOverlap(UPrimitiveComponent* Overlapped
 	if (ExtractingPlayers.Contains(PC))
 	{
 		ExtractingPlayers.Remove(PC);
+		LastCountdownSecondMap.Remove(PC);
 		PC->Client_OnExtractionCountdownCanceled();
 		OnExtractionProgressUpdated.Broadcast(PC, 0.0f, 0.0f);
+		Multicast_PlayExtractionAudio(OtherActor, ELSExtractionAudioCue::Canceled, 1.0f);
 
 		if (ExtractingPlayers.IsEmpty())
 		{
@@ -202,6 +214,16 @@ void ALSExtractionPoint::Tick(float DeltaTime)
 		PC->Client_OnExtractionCountdownProgress(Progress, Remaining);
 		OnExtractionProgressUpdated.Broadcast(PC, Progress, Remaining);
 
+		// 每当剩余整秒减少时触发一次倒计时蜂鸣（最后 3 秒升高音调提示即将起飞）
+		const int32 WholeRemainingSec = FMath::CeilToInt(Remaining);
+		int32* LastSec = LastCountdownSecondMap.Find(PC);
+		if (WholeRemainingSec > 0 && (!LastSec || WholeRemainingSec < *LastSec))
+		{
+			LastCountdownSecondMap.Add(PC, WholeRemainingSec);
+			const float TickPitch = (WholeRemainingSec <= 3) ? 1.25f : 1.0f;
+			Multicast_PlayExtractionAudio(Char, ELSExtractionAudioCue::CountdownTick, TickPitch);
+		}
+
 		// 倒计时结束，加入结算列表
 		if (Pair.Value >= ExtractionDuration)
 		{
@@ -215,13 +237,16 @@ void ALSExtractionPoint::Tick(float DeltaTime)
 		{
 			CancelPC->Client_OnExtractionCountdownCanceled();
 			OnExtractionProgressUpdated.Broadcast(CancelPC, 0.0f, 0.0f);
+			Multicast_PlayExtractionAudio(CancelPC->GetPawn(), ELSExtractionAudioCue::Canceled, 1.0f);
 		}
 		ExtractingPlayers.Remove(CancelPC);
+		LastCountdownSecondMap.Remove(CancelPC);
 	}
 
 	for (ALSPlayerController* ExtractPC : ToExtract)
 	{
 		ExtractingPlayers.Remove(ExtractPC);
+		LastCountdownSecondMap.Remove(ExtractPC);
 		CompleteExtractionForPlayer(ExtractPC);
 	}
 
@@ -267,6 +292,7 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 	}
 
 	PC->Client_OnExtractionSuccess(Report);
+	Multicast_PlayExtractionAudio(PC->GetPawn(), ELSExtractionAudioCue::Success, 1.0f);
 
 	// 5. 若为一次性通道，立即关闭
 	if (bSingleUse)
@@ -278,4 +304,52 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 void ALSExtractionPoint::OnRep_IsActive()
 {
 	// 客户端外观响应（例如点亮或熄灭地面指示灯）
+}
+
+void ALSExtractionPoint::Multicast_PlayExtractionAudio_Implementation(AActor* TargetPawn, ELSExtractionAudioCue Cue, float PitchMultiplier)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USoundBase* SoundToPlay = nullptr;
+	switch (Cue)
+	{
+	case ELSExtractionAudioCue::Start:
+		SoundToPlay = ExtractionStartSound;
+		break;
+	case ELSExtractionAudioCue::CountdownTick:
+		SoundToPlay = ExtractionTickSound;
+		break;
+	case ELSExtractionAudioCue::Canceled:
+		SoundToPlay = ExtractionCancelSound;
+		break;
+	case ELSExtractionAudioCue::Success:
+		SoundToPlay = ExtractionSuccessSound;
+		break;
+	case ELSExtractionAudioCue::Activated:
+		SoundToPlay = ExtractionActivatedSound;
+		break;
+	}
+
+	if (!SoundToPlay)
+	{
+		return;
+	}
+
+	// 撤离提示音优先让正在读条的本地玩家以 2D 清晰听见；全局激活音或队友视角以 3D 衰减播放
+	if (const APawn* Pawn = Cast<APawn>(TargetPawn))
+	{
+		if (Pawn->IsLocallyControlled())
+		{
+			UGameplayStatics::PlaySound2D(this, SoundToPlay, 1.0f, PitchMultiplier);
+			return;
+		}
+	}
+
+	if (Cue == ELSExtractionAudioCue::Activated || Cue == ELSExtractionAudioCue::Success)
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, SoundToPlay, GetActorLocation(), 1.0f, PitchMultiplier, 0.0f, ExtractionSoundAttenuation);
+	}
 }
