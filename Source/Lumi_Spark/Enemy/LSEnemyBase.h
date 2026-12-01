@@ -123,6 +123,16 @@ protected:
 	UFUNCTION()
 	void HandleHealthChanged(float CurrentHealth, float MaxHealth, bool bIsDamage);
 
+	// 响应元素组件广播更新头顶元素附着徽章
+	UFUNCTION()
+	void HandleAuraChanged(const TArray<FGameplayTag>& ActiveElements);
+
+	// 从伤害来源与控制器链中解析真正的战斗施加者 Pawn（避免将武器/投射物/领域写入仇恨表）
+	AActor* ResolveCombatInstigatorActor(AActor* DamageCauser, AController* EventInstigator) const;
+
+	// 从伤害来源解析本次受击元素标签（供护盾克制倍率与抗性判定使用）
+	FGameplayTag ResolveDamageElementTag(AActor* DamageCauser) const;
+
 	// 尝试播放受击音效（内部执行冷却校验与网络多播）
 	void TryPlayHitSound();
 
@@ -185,9 +195,13 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Enemy|HealthBar", meta = (ClampMin = "0.0"))
 	float HealthBarHeadClearance = 28.0f;
 
-	// 头顶血条屏幕空间绘制宽高（像素）
+	// 是否自动按头顶控件期望尺寸自适应绘制（开启后上方元素标显现时自动向上延展，不会裁切或挤压绿血条）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Enemy|HealthBar")
-	FVector2D HealthBarDrawSize = FVector2D(108.0f, 9.0f);
+	bool bHealthBarUseDesiredSize = true;
+
+	// 头顶血条屏幕空间绘制宽高（仅当 bHealthBarUseDesiredSize 为 false 时生效）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Enemy|HealthBar", meta = (EditCondition = "!bHealthBarUseDesiredSize"))
+	FVector2D HealthBarDrawSize = FVector2D(124.0f, 36.0f);
 
 	// ─── 配置与状态 ───
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Enemy|Config")

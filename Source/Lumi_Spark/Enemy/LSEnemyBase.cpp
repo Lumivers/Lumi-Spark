@@ -28,6 +28,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "DrawDebugHelpers.h"
 #include "Net/UnrealNetwork.h"
+#include "Weapon/LSWeaponBase.h"
+#include "Weapon/Weapons/LSLauncherProjectile.h"
 #include "Weapon/LSElementalField.h"
 #include "Sound/SoundAttenuation.h"
 
@@ -48,15 +50,15 @@ ALSEnemyBase::ALSEnemyBase()
 		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
 	}
 
-	// 头顶血条组件装配（挂载至胶囊体正上方 + 屏幕空间绘制，避免骨骼旋转导致血条歪斜）
+	// 头顶血条组件装配（挂载至胶囊体正上方 + 屏幕空间底部居中对齐，确保上方弹出元素角标时不向下压扁血条）
 	HealthBarComponent = CreateDefaultSubobject<UWidgetComponent>(TEXT("HealthBarComp"));
 	HealthBarComponent->SetupAttachment(RootComponent);
 	HealthBarComponent->SetRelativeLocation(FVector(0.0f, 0.0f, 116.0f));
 	HealthBarComponent->SetWidgetClass(ULSFloatingHealthBarWidget::StaticClass());
 	HealthBarComponent->SetWidgetSpace(EWidgetSpace::Screen);
-	HealthBarComponent->SetDrawAtDesiredSize(false);
+	HealthBarComponent->SetDrawAtDesiredSize(bHealthBarUseDesiredSize);
 	HealthBarComponent->SetDrawSize(HealthBarDrawSize);
-	HealthBarComponent->SetPivot(FVector2D(0.5f, 0.5f));
+	HealthBarComponent->SetPivot(FVector2D(0.5f, 1.0f));
 	HealthBarComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
 	// 敌人碰撞通道配置：胶囊体与骨骼网格体确保阻挡武器射线 Visibility
@@ -261,11 +263,15 @@ void ALSEnemyBase::BeginPlay()
 		}
 	}
 
-	// 2. 绑定生命组件的死亡与血量变动广播
+	// 2. 绑定生命组件的死亡/血量变动广播与元素附着变更广播
 	if (HealthComponent)
 	{
 		HealthComponent->OnDeath.AddDynamic(this, &ALSEnemyBase::HandleHealthComponentDeath);
 		HealthComponent->OnHealthChanged.AddDynamic(this, &ALSEnemyBase::HandleHealthChanged);
+	}
+	if (ElementComponent && GetNetMode() != NM_DedicatedServer)
+	{
+		ElementComponent->OnAuraChanged.AddDynamic(this, &ALSEnemyBase::HandleAuraChanged);
 	}
 
 	// 3. 从 EnemyDataAsset 资产初始化属性与抗性，并接入多人联机动态血量缩放
@@ -303,9 +309,9 @@ void ALSEnemyBase::BeginPlay()
 		}
 
 		HealthBarComponent->SetWidgetSpace(EWidgetSpace::Screen);
-		HealthBarComponent->SetDrawAtDesiredSize(false);
+		HealthBarComponent->SetDrawAtDesiredSize(bHealthBarUseDesiredSize);
 		HealthBarComponent->SetDrawSize(HealthBarDrawSize);
-		HealthBarComponent->SetPivot(FVector2D(0.5f, 0.5f));
+		HealthBarComponent->SetPivot(FVector2D(0.5f, 1.0f));
 
 		if (!HealthBarComponent->GetWidgetClass())
 		{
@@ -322,6 +328,10 @@ void ALSEnemyBase::BeginPlay()
 			{
 				BarWidget->UpdateHealth(HealthComponent->GetCurrentHealth(), HealthComponent->GetMaxHealth());
 			}
+			if (ElementComponent)
+			{
+				BarWidget->UpdateElementAuras(ElementComponent->GetActiveElementTags());
+			}
 		}
 
 		HealthBarComponent->SetVisibility(true);
@@ -329,11 +339,61 @@ void ALSEnemyBase::BeginPlay()
 	}
 }
 
+AActor* ALSEnemyBase::ResolveCombatInstigatorActor(AActor* DamageCauser, AController* EventInstigator) const
+{
+	if (EventInstigator)
+	{
+		if (APawn* InstigatorPawn = EventInstigator->GetPawn())
+		{
+			return InstigatorPawn;
+		}
+	}
+
+	AActor* Current = DamageCauser;
+	for (int32 Depth = 0; Depth < 4 && Current; ++Depth)
+	{
+		if (APawn* Pawn = Cast<APawn>(Current))
+		{
+			return Pawn;
+		}
+		if (APawn* InstigatorPawn = Current->GetInstigator())
+		{
+			return InstigatorPawn;
+		}
+		Current = Current->GetOwner();
+	}
+
+	return nullptr;
+}
+
+FGameplayTag ALSEnemyBase::ResolveDamageElementTag(AActor* DamageCauser) const
+{
+	if (!DamageCauser)
+	{
+		return FGameplayTag();
+	}
+	if (const ALSWeaponBase* Weapon = Cast<ALSWeaponBase>(DamageCauser))
+	{
+		return Weapon->GetElementTag();
+	}
+	if (const ALSLauncherProjectile* Projectile = Cast<ALSLauncherProjectile>(DamageCauser))
+	{
+		return Projectile->GetElementTag();
+	}
+	if (const ALSElementalField* Field = Cast<ALSElementalField>(DamageCauser))
+	{
+		return Field->GetElementTag();
+	}
+	return FGameplayTag();
+}
+
 float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
 	if (bIsDead || DamageAmount <= 0.0f) return 0.0f;
 
-	LastDamageCauser = DamageCauser;
+	// 解包出真正的攻击者 Pawn（避免将 BP_Rifle 等武器或领域 Actor 误记为仇恨与击杀者）
+	AActor* InstigatorPawn = ResolveCombatInstigatorActor(DamageCauser, EventInstigator);
+	LastDamageCauser = InstigatorPawn ? InstigatorPawn : DamageCauser;
 	LastDamageInstigator = EventInstigator;
 
 	// 记录受击物理信息（若为点伤害提取精确打击点、骨骼和射击方向，供死亡布娃娃继承动量）
@@ -353,10 +413,9 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 
 	// 1. 解析伤害中的元素属性并应用元素抗性减免
 	float AdjustedDamage = DamageAmount;
-	// 默认假定无元素，若有命中上下文可在后续集成
-	FGameplayTag DmgElement = FGameplayTag();
+	const FGameplayTag DmgElement = ResolveDamageElementTag(DamageCauser);
 
-	if (CachedResistances.Contains(DmgElement))
+	if (DmgElement.IsValid() && CachedResistances.Contains(DmgElement))
 	{
 		const float ResFactor = FMath::Clamp(CachedResistances[DmgElement], -1.0f, 1.0f);
 		AdjustedDamage *= (1.0f - ResFactor);
@@ -367,19 +426,19 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	// 2. 先走多层元素破盾判定 (ShieldComponent)
 	if (ShieldComponent && ShieldComponent->HasActiveShield())
 	{
-		AdjustedDamage = ShieldComponent->AbsorbDamage(AdjustedDamage, DmgElement, DamageCauser);
+		AdjustedDamage = ShieldComponent->AbsorbDamage(AdjustedDamage, DmgElement, InstigatorPawn ? InstigatorPawn : DamageCauser);
 	}
 
-	// 3. 记录仇恨值 (ThreatComponent)
-	if (ThreatComponent && DamageCauser)
+	// 3. 记录仇恨值 (ThreatComponent)：严格记入解析出的攻击者 Pawn
+	if (ThreatComponent && InstigatorPawn)
 	{
-		ThreatComponent->AddThreatFromDamage(DamageCauser, AdjustedDamage, false);
+		ThreatComponent->AddThreatFromDamage(InstigatorPawn, AdjustedDamage, false);
 	}
 
 	// 4. 剩余伤害移交生命组件
 	if (HealthComponent && AdjustedDamage > 0.0f)
 	{
-		HealthComponent->TakeDamage(AdjustedDamage, DmgElement, DamageCauser, EventInstigator);
+		HealthComponent->TakeDamage(AdjustedDamage, DmgElement, InstigatorPawn ? InstigatorPawn : DamageCauser, EventInstigator);
 
 		if (GEngine && LSDebug::IsScreenDebugEnabled())
 		{
@@ -414,16 +473,9 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 	// 6. 受击即刻唤醒 AI 索敌与警戒对准（防止被从背后偷袭时发呆）
 	if (ALSAIController* AIC = Cast<ALSAIController>(GetController()))
 	{
-		// 解析真正的攻击者角色（若 DamageCauser 是武器，取其持有人）
-		AActor* ActualTarget = DamageCauser;
-		if (ActualTarget && ActualTarget->GetOwner())
+		if (InstigatorPawn)
 		{
-			ActualTarget = ActualTarget->GetOwner();
-		}
-
-		if (ActualTarget)
-		{
-			AIC->ForceAggroTarget(ActualTarget);
+			AIC->ForceAggroTarget(InstigatorPawn);
 		}
 	}
 
@@ -605,10 +657,10 @@ void ALSEnemyBase::OnRep_MovementSpeedState()
 
 void ALSEnemyBase::HandleHealthComponentDeath()
 {
-	AActor* Killer = LastDamageCauser.IsValid() ? LastDamageCauser.Get() : nullptr;
-	if (!Killer && LastDamageInstigator.IsValid())
+	AActor* Killer = ResolveCombatInstigatorActor(LastDamageCauser.Get(), LastDamageInstigator.Get());
+	if (!Killer)
 	{
-		Killer = LastDamageInstigator->GetPawn();
+		Killer = LastDamageCauser.Get();
 	}
 	OnDeath(Killer);
 }
@@ -648,6 +700,24 @@ void ALSEnemyBase::HandleHealthChanged(float CurrentHealth, float MaxHealth, boo
 	}
 }
 
+void ALSEnemyBase::HandleAuraChanged(const TArray<FGameplayTag>& ActiveElements)
+{
+	if (bIsDead || !HealthBarComponent || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (!HealthBarComponent->GetUserWidgetObject())
+	{
+		HealthBarComponent->InitWidget();
+	}
+
+	if (ULSFloatingHealthBarWidget* BarWidget = Cast<ULSFloatingHealthBarWidget>(HealthBarComponent->GetUserWidgetObject()))
+	{
+		BarWidget->UpdateElementAuras(ActiveElements);
+	}
+}
+
 void ALSEnemyBase::OnDeath(AActor* Killer)
 {
 	if (bIsDead) return;
@@ -661,9 +731,13 @@ void ALSEnemyBase::OnDeath(AActor* Killer)
 	// 2. 掉落元素能量微粒与视听反馈
 	SpawnEnergyParticles(Killer);
 
-	// 3. 隐藏头顶血条（同步刷新屏幕组件避免死亡当帧残留一帧）
+	// 3. 隐藏头顶血条与元素附着标（同步刷新屏幕组件避免死亡当帧残留一帧）
 	if (HealthBarComponent)
 	{
+		if (ULSFloatingHealthBarWidget* BarWidget = Cast<ULSFloatingHealthBarWidget>(HealthBarComponent->GetUserWidgetObject()))
+		{
+			BarWidget->UpdateElementAuras(TArray<FGameplayTag>());
+		}
 		HealthBarComponent->SetVisibility(false);
 		HealthBarComponent->UpdateWidget();
 	}

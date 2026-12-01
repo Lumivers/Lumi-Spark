@@ -1,6 +1,31 @@
 ﻿#include "LSThreatComponent.h"
 #include "GameFramework/Pawn.h"
 
+namespace
+{
+	// 沿 Instigator/Owner 链向上解析真正的战斗角色 Pawn，杜绝把武器/榴弹/地面领域等非角色对象写入仇恨表
+	APawn* ResolveThreatPawn(AActor* RawActor, const AActor* SelfOwner)
+	{
+		AActor* Current = RawActor;
+		for (int32 Depth = 0; Depth < 4 && Current; ++Depth)
+		{
+			if (APawn* Pawn = Cast<APawn>(Current))
+			{
+				return (Pawn != SelfOwner) ? Pawn : nullptr;
+			}
+			if (APawn* InstigatorPawn = Current->GetInstigator())
+			{
+				if (InstigatorPawn != SelfOwner)
+				{
+					return InstigatorPawn;
+				}
+			}
+			Current = Current->GetOwner();
+		}
+		return nullptr;
+	}
+}
+
 ULSThreatComponent::ULSThreatComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -45,8 +70,14 @@ void ULSThreatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 void ULSThreatComponent::AddThreat(AActor* ThreatCauser, float ThreatAmount)
 {
 	if (!ThreatCauser || ThreatAmount <= 0.0f || !GetOwner() || !GetOwner()->HasAuthority()) return;
-	
-	float& CurrentVal = ThreatMap.FindOrAdd(ThreatCauser);
+
+	APawn* ResolvedPawn = ResolveThreatPawn(ThreatCauser, GetOwner());
+	if (!ResolvedPawn)
+	{
+		return;
+	}
+
+	float& CurrentVal = ThreatMap.FindOrAdd(ResolvedPawn);
 	CurrentVal += ThreatAmount;
 	
 	EvaluateHighestThreatTarget();

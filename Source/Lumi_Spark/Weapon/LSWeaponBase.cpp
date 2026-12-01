@@ -646,10 +646,10 @@ void ALSWeaponBase::ProcessHit(const FHitResult& Hit)
 	}
 	
 	// 10. 回传给远端开火客户端，触发本地 HUD 准星 HitMarker 闪红、音效与伤害跳字
-	Client_HitConfirm(DamageContext.bIsHeadshot, DamageContext.FinalDamage, Hit.ImpactPoint);
+	Client_HitConfirm(DamageContext.bIsHeadshot, DamageContext.FinalDamage, Hit.ImpactPoint, DamageContext.ElementTag, DamageContext.bIsReactionDamage, DamageContext.ReactionTag);
 }
 
-void ALSWeaponBase::Client_HitConfirm_Implementation(bool bIsHeadshot, float FinalDamage, const FVector_NetQuantize& HitLocation)
+void ALSWeaponBase::Client_HitConfirm_Implementation(bool bIsHeadshot, float FinalDamage, const FVector_NetQuantize& HitLocation, FGameplayTag InElementTag, bool bInIsReaction, FGameplayTag InReactionTag)
 {
 	// 仅远端客户端补充本地广播；单机与 Listen Server 已在 ProcessHit 中广播过完整上下文，避免双倍跳字与双倍音效
 	if (HasAuthority())
@@ -663,6 +663,9 @@ void ALSWeaponBase::Client_HitConfirm_Implementation(bool bIsHeadshot, float Fin
 		DamageContext.DamageCauser = Cast<AActor>(GetOwner());
 		DamageContext.FinalDamage = FinalDamage;
 		DamageContext.bIsHeadshot = bIsHeadshot;
+		DamageContext.ElementTag = InElementTag;
+		DamageContext.bIsReactionDamage = bInIsReaction;
+		DamageContext.ReactionTag = InReactionTag;
 		DamageContext.HitResult.ImpactPoint = FVector(HitLocation);
 
 		EventBus->OnDamageDealt.Broadcast(DamageContext);
@@ -1486,7 +1489,7 @@ void ALSWeaponBase::ResetAttachTransformCache()
 
 void ALSWeaponBase::UpdateProceduralRecoilKick(float DeltaTime)
 {
-	if (!RootComponent) return;
+	if (!RootComponent || IsHidden()) return;
 
 	// 首次缓存与父级插槽绑定的基础相对变换
 	if (!bHasCachedBaseTransform)

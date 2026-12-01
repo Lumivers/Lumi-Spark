@@ -46,6 +46,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Launcher|Combat")
 	void Explode();
 
+	// 查询弹头元素类型（供受击目标破盾与抗性系统读取）
+	FORCEINLINE FGameplayTag GetElementTag() const { return ElementTag; }
+
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USphereComponent> CollisionSphere;
@@ -84,6 +87,10 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Combat")
 	ELSElementGauge ElementGauge = ELSElementGauge::Heavy;
+
+	// 重型榴弹命中是否豁免附着内置冷却（默认开启，确保切火榴弹必能引爆挂冰目标触发融化）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Combat")
+	bool bBypassElementICD = true;
 
 	// 视听表现（优先使用 Niagara 爆炸特效，留空则回退 Cascade 与简易爆震光环）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FX")

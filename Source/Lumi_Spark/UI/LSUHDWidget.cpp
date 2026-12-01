@@ -20,6 +20,26 @@
 #include "GameFramework/PlayerController.h"
 #include "Rendering/DrawElements.h"
 
+ULSHUDWidget::ULSHUDWidget(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	// 默认元素跳字色板与反应中文前缀（全部暴露于 WBP_LSUHD 蓝图细节面板可自由调整）
+	ElementDamagePopColors.Add(LSTags::TAG_Element_Cryo, FLinearColor(0.45f, 0.92f, 1.0f, 1.0f));
+	ElementDamagePopColors.Add(LSTags::TAG_Element_Pyro, FLinearColor(1.0f, 0.48f, 0.16f, 1.0f));
+	ElementDamagePopColors.Add(LSTags::TAG_Element_Electro, FLinearColor(0.78f, 0.44f, 1.0f, 1.0f));
+	ElementDamagePopColors.Add(LSTags::TAG_Element_Hydro, FLinearColor(0.20f, 0.68f, 1.0f, 1.0f));
+	ElementDamagePopColors.Add(LSTags::TAG_Element_Anemo, FLinearColor(0.35f, 0.95f, 0.78f, 1.0f));
+	ElementDamagePopColors.Add(LSTags::TAG_Element_Geo, FLinearColor(1.0f, 0.82f, 0.24f, 1.0f));
+
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Melt, FText::FromString(TEXT("融化")));
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Vaporize, FText::FromString(TEXT("蒸发")));
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Overload, FText::FromString(TEXT("超载")));
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Superconduct, FText::FromString(TEXT("超导")));
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Shatter, FText::FromString(TEXT("碎裂")));
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Freeze, FText::FromString(TEXT("冻结")));
+	ReactionDisplayNames.Add(LSTags::TAG_Reaction_ElectroCharged, FText::FromString(TEXT("感电")));
+}
+
 void ULSHUDWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
@@ -412,7 +432,15 @@ void ULSHUDWidget::TriggerHitMarker(bool bIsHeadshot)
 
 void ULSHUDWidget::HandleDamageDealt(const FLSDamageContext& DamageContext)
 {
-	if (DamageContext.DamageCauser != GetOwningPlayerPawn()) return;
+	APawn* OwningPawn = GetOwningPlayerPawn();
+	if (!OwningPawn || !DamageContext.DamageCauser)
+	{
+		return;
+	}
+	if (DamageContext.DamageCauser != OwningPawn && DamageContext.DamageCauser->GetOwner() != OwningPawn)
+	{
+		return;
+	}
 
 	if (UWorld* World = GetWorld())
 	{
@@ -958,16 +986,47 @@ void ULSHUDWidget::SpawnFloatingDamagePop(const FLSDamageContext& DamageContext)
 	const bool bIsReaction = DamageContext.bIsReactionDamage;
 	const bool bIsCrit = DamageContext.bIsHeadshot || DamageContext.bIsCritical || bIsReaction;
 	const int32 RoundedDamage = FMath::Max(1, FMath::RoundToInt(DamageContext.FinalDamage));
-	const FString PopText = bIsCrit
-		? FString::Printf(TEXT("%d!"), RoundedDamage)
-		: FString::Printf(TEXT("%d"), RoundedDamage);
+
+	FString PopText;
+	if (bIsReaction)
+	{
+		FString ReactionLabel;
+		if (const FText* FoundLabel = ReactionDisplayNames.Find(DamageContext.ReactionTag))
+		{
+			ReactionLabel = FoundLabel->ToString();
+		}
+		else if (DamageContext.ReactionTag.IsValid())
+		{
+			DamageContext.ReactionTag.ToString().Split(TEXT("."), nullptr, &ReactionLabel, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+		}
+		PopText = ReactionLabel.IsEmpty()
+			? FString::Printf(TEXT("%d!"), RoundedDamage)
+			: FString::Printf(TEXT("%s %d!"), *ReactionLabel, RoundedDamage);
+	}
+	else
+	{
+		PopText = bIsCrit
+			? FString::Printf(TEXT("%d!"), RoundedDamage)
+			: FString::Printf(TEXT("%d"), RoundedDamage);
+	}
 
 	FSlateFontInfo FontInfo = TextWidget->GetFont();
 	FontInfo.Size = bIsReaction ? (DamagePopCritFontSize + 2) : (bIsCrit ? DamagePopCritFontSize : DamagePopNormalFontSize);
 	TextWidget->SetFont(FontInfo);
 	TextWidget->SetText(FText::FromString(PopText));
 
-	const FLinearColor BaseColor = bIsReaction ? DamagePopReactionColor : (bIsCrit ? DamagePopCritColor : DamagePopNormalColor);
+	FLinearColor BaseColor = bIsCrit ? DamagePopCritColor : DamagePopNormalColor;
+	if (bIsReaction)
+	{
+		BaseColor = DamagePopReactionColor;
+	}
+	else if (bTintDamagePopByElement && DamageContext.ElementTag.IsValid())
+	{
+		if (const FLinearColor* FoundElemColor = ElementDamagePopColors.Find(DamageContext.ElementTag))
+		{
+			BaseColor = *FoundElemColor;
+		}
+	}
 	TextWidget->SetColorAndOpacity(FSlateColor(BaseColor));
 
 	FLSHUDDamagePopEntry NewEntry;

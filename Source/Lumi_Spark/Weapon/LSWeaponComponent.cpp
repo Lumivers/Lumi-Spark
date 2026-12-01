@@ -90,9 +90,10 @@ void ULSWeaponComponent::AttachWeaponToSocket(ALSWeaponBase* Weapon, FName Socke
 		}
 		else
 		{
-			// 无背部专用插槽时，采用现代战术射击标准做法：安全隐藏未持握武器
+			// 无背部专用插槽时，隐藏未持握武器但保持附着在角色根组件下随角色移动，防止武器停留在切枪原地
 			Weapon->SetActorHiddenInGame(true);
-			Weapon->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+			Weapon->AttachToComponent(Char->GetRootComponent(), FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+			Weapon->ResetAttachTransformCache();
 		}
 		return;
 	}

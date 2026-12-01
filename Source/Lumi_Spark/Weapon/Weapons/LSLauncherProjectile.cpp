@@ -12,6 +12,7 @@
 #include "DrawDebugHelpers.h"
 #include "Combat/LSDamageCalculator.h"
 #include "Core/LSEventBus.h"
+#include "Character/LSHealthComponent.h"
 #include "Element/LSElementComponent.h"
 #include "Engine/World.h"
 #include "Engine/DamageEvents.h"
@@ -282,6 +283,13 @@ void ALSLauncherProjectile::Explode()
 				continue;
 			}
 
+			// 过滤无生命组件或已死亡的目标，避免误炸地面残骸或触发无效跳字
+			ULSHealthComponent* VictimHealthComp = Victim->FindComponentByClass<ULSHealthComponent>();
+			if (!VictimHealthComp || VictimHealthComp->IsDead())
+			{
+				continue;
+			}
+
 			// 视线防穿墙遮挡检测 (仅检测静态墙体/掩体遮挡，不计算其他敌人遮挡)
 			FHitResult HitCheck;
 			const FVector VictimCenter = Victim->GetActorLocation() + FVector(0.0f, 0.0f, 40.0f);
@@ -325,10 +333,10 @@ void ALSLauncherProjectile::Explode()
 
 			ULSDamageCalculator::CalculateDamage(DamageContext, AttackerStats, DefenderStats, AuraTag);
 
-			// 结算元素附着消耗与反应广播
+			// 结算元素附着消耗与反应广播（默认绕过 ICD，保证切枪火榴弹稳定触发融化）
 			if (TargetElemComp && ElementTag.IsValid())
 			{
-				TargetElemComp->ApplyElement(ShooterActor ? ShooterActor : this, ElementTag, ElementGauge);
+				TargetElemComp->ApplyElement(ShooterActor ? ShooterActor : this, ElementTag, ElementGauge, bBypassElementICD);
 			}
 
 			// 扣除生命

@@ -70,6 +70,7 @@ FLSDamageResult ULSDamageCalculator::CalculateDamage(
 	// 回填伤害上下文供全局事件总线广播
 	InOutContext.FinalDamage = Result.FinalDamage;
 	InOutContext.bIsCritical = Result.bIsCritical;
+	InOutContext.ReactionTag = Result.TriggeredReactionTag;
 
 	return Result;
 }

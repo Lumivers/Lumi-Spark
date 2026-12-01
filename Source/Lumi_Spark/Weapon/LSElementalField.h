@@ -25,6 +25,9 @@ public:
 	// 初始化领域属性（由手雷在爆炸生成时注入）
 	void InitializeField(FGameplayTag InElementTag, AActor* InInstigator, float InDuration = 3.5f, float InRadius = 350.0f);
 
+	// 查询领域所属元素标签
+	FORCEINLINE FGameplayTag GetElementTag() const { return ElementTag; }
+
 protected:
 	// 定时器周期结算（0.5s 节拍，避免每帧 Tick）
 	UFUNCTION()

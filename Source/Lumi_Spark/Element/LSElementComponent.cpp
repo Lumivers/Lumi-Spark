@@ -42,13 +42,13 @@ void ULSElementComponent::HandleGlobalElementApplied(AActor* Target, FGameplayTa
 	}
 }
 
-void ULSElementComponent::ApplyElement(AActor* InstigatorActor, const FGameplayTag& IncomingElement, ELSElementGauge Gauge)
+void ULSElementComponent::ApplyElement(AActor* InstigatorActor, const FGameplayTag& IncomingElement, ELSElementGauge Gauge, bool bBypassICD)
 {
 	if (!GetOwner() || !GetOwner()->HasAuthority()) return;
 	if (!IncomingElement.IsValid() || Gauge == ELSElementGauge::None) return;
 
-	// 1. ICD 内置冷却拦截（2.5 秒 / 3 次命中）
-	if (bApplyICD && !CheckAndUpdateICD(InstigatorActor))
+	// 1. ICD 内置冷却拦截（按攻击者 + 元素类型独立追踪，高爆发重武器可传 bBypassICD 豁免）
+	if (bApplyICD && !bBypassICD && !CheckAndUpdateICD(InstigatorActor, IncomingElement))
 	{
 		return;
 	}
@@ -66,6 +66,7 @@ void ULSElementComponent::ApplyElement(AActor* InstigatorActor, const FGameplayT
 	}
 
 	float RemainingIncomingGauge = InitialGauge;
+	bool bTriggeredAnyReaction = false;
 
 	// 2. 遍历现有附着池进行反应仲裁
 	for (int32 i = ActiveAuras.Num() - 1; i >= 0; --i)
@@ -83,7 +84,9 @@ void ULSElementComponent::ApplyElement(AActor* InstigatorActor, const FGameplayT
 		}
 
 		// 异属性反应仲裁
-		RemainingIncomingGauge = ArbitrateReaction(InstigatorActor, IncomingElement, RemainingIncomingGauge, Aura);
+		bool bTriggeredThisAura = false;
+		RemainingIncomingGauge = ArbitrateReaction(InstigatorActor, IncomingElement, RemainingIncomingGauge, Aura, bTriggeredThisAura);
+		bTriggeredAnyReaction |= bTriggeredThisAura;
 
 		// 底元素耗尽则移出附着池
 		if (Aura.CurrentGauge <= 0.0f)
@@ -97,8 +100,9 @@ void ULSElementComponent::ApplyElement(AActor* InstigatorActor, const FGameplayT
 		}
 	}
 
-	// 3. 反应后若仍有残留，且不是风/岩，则将剩余量作为新底元素挂上（扣除 0.8x 税）
-	if (RemainingIncomingGauge > 0.0f && !bIsAnemo && !bIsGeo)
+	// 3. 若未触发反应且仍有元素量（且不是风/岩），则作为新底元素挂上；已触发反应时按规则决定是否阻止触发者反向残留
+	const bool bCanAttachResidual = !(bConsumeTriggerOnReaction && bTriggeredAnyReaction);
+	if (RemainingIncomingGauge > 0.0f && !bIsAnemo && !bIsGeo && bCanAttachResidual)
 	{
 		AttachNewAura(IncomingElement, RemainingIncomingGauge, DecayRate);
 	}
@@ -106,8 +110,9 @@ void ULSElementComponent::ApplyElement(AActor* InstigatorActor, const FGameplayT
 	NotifyAuraChanged();
 }
 
-float ULSElementComponent::ArbitrateReaction(AActor* InstigatorActor, const FGameplayTag& Incoming, float IncomingGauge, FLSElementAura& TargetAura)
+float ULSElementComponent::ArbitrateReaction(AActor* InstigatorActor, const FGameplayTag& Incoming, float IncomingGauge, FLSElementAura& TargetAura, bool& bOutTriggeredReaction)
 {
+	bOutTriggeredReaction = false;
 	FGameplayTag ReactionTag;
 	float ConsumptionRatio = 1.0f; // 触发者 1 单位消耗底元素多少单位
 
@@ -160,6 +165,8 @@ float ULSElementComponent::ArbitrateReaction(AActor* InstigatorActor, const FGam
 		return IncomingGauge;
 	}
 
+	bOutTriggeredReaction = true;
+
 	// 扣除底元素
 	const float DepletedAura = IncomingGauge * ConsumptionRatio;
 	TargetAura.CurrentGauge -= DepletedAura;
@@ -196,13 +203,15 @@ void ULSElementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 
 	if (!GetOwner() || !GetOwner()->HasAuthority()) return;
 
-	// 线性自然衰减
+	// 线性自然衰减（仅当有元素真正过期移出时才广播 NotifyAuraChanged，避免每帧无意义刷新 UI）
+	bool bAuraListChanged = false;
 	for (int32 i = ActiveAuras.Num() - 1; i >= 0; --i)
 	{
 		ActiveAuras[i].CurrentGauge -= ActiveAuras[i].DecayRate * DeltaTime;
 		if (ActiveAuras[i].CurrentGauge <= 0.0f)
 		{
 			ActiveAuras.RemoveAt(i);
+			bAuraListChanged = true;
 		}
 	}
 
@@ -212,33 +221,38 @@ void ULSElementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 		SetComponentTickEnabled(false);
 	}
 
-	NotifyAuraChanged();
+	if (bAuraListChanged)
+	{
+		NotifyAuraChanged();
+	}
 }
 
-bool ULSElementComponent::CheckAndUpdateICD(AActor* InstigatorActor)
+bool ULSElementComponent::CheckAndUpdateICD(AActor* InstigatorActor, const FGameplayTag& IncomingElement)
 {
-	const uint32 InstigatorID = InstigatorActor ? InstigatorActor->GetUniqueID() : 0;
-	const float CurrentTime = GetWorld()->GetTimeSeconds();
+	const FLSICDKey Key{ InstigatorActor ? InstigatorActor->GetUniqueID() : 0u, IncomingElement };
+	const float CurrentTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+	const int32 SafeInterval = FMath::Max(1, ICDHitInterval);
 
-	FLSICDEntry& Entry = ICDMap.FindOrAdd(InstigatorID);
+	FLSICDEntry& Entry = ICDMap.FindOrAdd(Key);
 
-	// 超过 2.5 秒，强制重置计数
-	if (CurrentTime - Entry.LastApplyTime >= 2.5f)
+	// 超过时间窗口，强制重置计数并允许附着
+	if ((CurrentTime - Entry.LastApplyTime) >= ICDDuration)
 	{
 		Entry.LastApplyTime = CurrentTime;
 		Entry.HitCount = 1;
-		return true; // 允许附着
+		return true;
 	}
 
 	Entry.HitCount++;
-	// 第 1 次与第 4 次命中允许附着（3次命中重置计数）
-	if (Entry.HitCount % 3 == 1)
+	// 满 N 次命中重置周期并允许附着
+	if (Entry.HitCount > SafeInterval)
 	{
+		Entry.HitCount = 1;
 		Entry.LastApplyTime = CurrentTime;
 		return true;
 	}
 
-	return false; // 处于 ICD 内，只造成物理/纯伤害，不挂元素
+	return false; // 处于 ICD 内，只造成直伤，不重复挂元素
 }
 
 void ULSElementComponent::ConvertGaugeData(ELSElementGauge Gauge, float& OutInitialGauge, float& OutDecayRate)

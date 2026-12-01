@@ -95,6 +95,10 @@ struct FLSDamageContext
 	//是否为元素反应伤害
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
 	bool bIsReactionDamage = false;
+
+	//触发的具体元素反应类型标签（如 Reaction.Melt）
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
+	FGameplayTag ReactionTag;
 	
 	//命中点物理检测信息
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")

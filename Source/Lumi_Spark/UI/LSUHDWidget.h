@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "GameplayTagContainer.h"
 #include "Core/LSTypes.h"
 #include "LSUHDWidget.generated.h"
 
@@ -38,6 +39,8 @@ class LUMI_SPARK_API ULSHUDWidget : public UUserWidget
 	GENERATED_BODY()
 	
 public:
+	ULSHUDWidget(const FObjectInitializer& ObjectInitializer);
+
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
@@ -314,6 +317,18 @@ protected:
 	// 增幅元素反应（融化/蒸发）跳字颜色（灼热赤橙，便于区分反应大数字）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
 	FLinearColor DamagePopReactionColor = FLinearColor(1.0f, 0.38f, 0.08f, 1.0f);
+
+	// 是否按伤害自带的元素标签为普通/暴击跳字着色（如冰蓝/火橙；关闭则仅使用白/金颜色区分暴击）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
+	bool bTintDamagePopByElement = true;
+
+	// 元素伤害跳字颜色映射表（可在 WBP_LSUHD 蓝图细节面板自定义各元素色相）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
+	TMap<FGameplayTag, FLinearColor> ElementDamagePopColors;
+
+	// 元素反应跳字前缀映射表（如 Reaction.Melt -> "融化"，可在 WBP_LSUHD 自由编辑）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
+	TMap<FGameplayTag, FText> ReactionDisplayNames;
 
 	// 跳字生成随机散布半径（X: 水平半径 cm, Y: 竖直高度附加随机范围 cm）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|DamagePop")
