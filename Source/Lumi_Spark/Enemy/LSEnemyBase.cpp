@@ -627,10 +627,10 @@ void ALSEnemyBase::UpdateMovementSpeed()
 		return;
 	}
 
-	// 1. 计算基础目标移速（巡逻慢走 / 交战快跑）与外部阶段倍率
+	// 1. 计算基础目标移速（优先读取 EnemyDataAsset，未配置时回退至可在蓝图面板直接调整的默认值）
 	const float RawBaseSpeed = EnemyDataAsset
 		? (bIsInCombat ? EnemyDataAsset->CombatRunSpeed : EnemyDataAsset->PatrolWalkSpeed)
-		: (bIsInCombat ? 460.0f : 200.0f);
+		: (bIsInCombat ? DefaultCombatRunSpeed : DefaultPatrolWalkSpeed);
 	const float ScaledBaseSpeed = FMath::Max(0.0f, RawBaseSpeed * ExternalSpeedMultiplier);
 
 	// 2. 汇算受击减速与元素领域减速（取最强的减速通道，防止叠乘导致彻底定死）
@@ -1290,6 +1290,46 @@ void ALSEnemyBase::StopHitFlash()
 			{
 				CachedFlashMIDs[i]->SetVectorParameterValue(HitFlashColorParamName, CachedOriginalFlashColors[i]);
 			}
+		}
+	}
+}
+
+void ALSEnemyBase::ApplyTelegraphTint(const FLinearColor& TintColor, float BlendAlpha)
+{
+	if (bIsDead || GetNetMode() == NM_DedicatedServer || bIsHitFlashing)
+	{
+		return;
+	}
+
+	EnsureFlashMaterialsCached();
+	if (HitFlashColorParamName == NAME_None)
+	{
+		return;
+	}
+
+	const float ClampedAlpha = FMath::Clamp(BlendAlpha, 0.0f, 1.0f);
+	for (int32 i = 0; i < CachedFlashMIDs.Num(); ++i)
+	{
+		if (CachedFlashColorParamValid.IsValidIndex(i) && CachedFlashColorParamValid[i] && CachedFlashMIDs[i])
+		{
+			const FLinearColor BlendedColor = FMath::Lerp(CachedOriginalFlashColors[i], TintColor, ClampedAlpha);
+			CachedFlashMIDs[i]->SetVectorParameterValue(HitFlashColorParamName, BlendedColor);
+		}
+	}
+}
+
+void ALSEnemyBase::ClearTelegraphTint()
+{
+	if (GetNetMode() == NM_DedicatedServer || bIsHitFlashing || HitFlashColorParamName == NAME_None)
+	{
+		return;
+	}
+
+	for (int32 i = 0; i < CachedFlashMIDs.Num(); ++i)
+	{
+		if (CachedFlashColorParamValid.IsValidIndex(i) && CachedFlashColorParamValid[i] && CachedFlashMIDs[i])
+		{
+			CachedFlashMIDs[i]->SetVectorParameterValue(HitFlashColorParamName, CachedOriginalFlashColors[i]);
 		}
 	}
 }

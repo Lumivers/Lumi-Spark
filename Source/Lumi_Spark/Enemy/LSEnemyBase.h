@@ -106,6 +106,19 @@ public:
 	// 死亡回调
 	UFUNCTION(BlueprintCallable, Category = "Enemy|LifeCycle")
 	virtual void OnDeath(AActor* Killer);
+
+	// ─── AI 通用近战/攻击扩展接口（供 AIController 与行为树统一调用） ───
+	UFUNCTION(BlueprintPure, Category = "Enemy|Combat")
+	virtual bool IsAttackInProgress() const { return false; }
+
+	UFUNCTION(BlueprintPure, Category = "Enemy|Combat")
+	virtual float GetPreferredAttackRange() const { return 120.0f; }
+
+	UFUNCTION(BlueprintPure, Category = "Enemy|Combat")
+	virtual bool CanAttackTarget(const AActor* Target) const { return false; }
+
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Combat")
+	virtual bool TryStartAttack(AActor* Target) { return false; }
 	
 	// 处决广播委托
 	UPROPERTY(BlueprintAssignable, Category = "Enemy|Events")
@@ -155,6 +168,8 @@ protected:
 	void StopHitFlash();
 	void StopPhysicalHitReact();
 	void EnsureFlashMaterialsCached();
+	void ApplyTelegraphTint(const FLinearColor& TintColor, float BlendAlpha);
+	void ClearTelegraphTint();
 	FName ResolveHitReactionBoneName(USkeletalMeshComponent* MeshComp, const FVector& HitLocation, FName HitBoneName) const;
 
 	// 根据基础战斗移速、外部倍率与受击/领域减速统一汇算并刷新 CharacterMovement->MaxWalkSpeed
@@ -336,6 +351,15 @@ protected:
 	/** 死亡音效（击杀倒地时播放） */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Enemy|Death")
 	TObjectPtr<USoundBase> DeathSound;
+
+	// ─── 移动速度兜底配置（未配置 EnemyDataAsset 时生效；配置了资产则优先使用资产数值） ───
+	/** 未配置数据资产时的默认巡逻行走速度（cm/s） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement", meta = (ClampMin = "0.0"))
+	float DefaultPatrolWalkSpeed = 200.0f;
+
+	/** 未配置数据资产时的默认战斗追击奔跑速度（cm/s） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|Movement", meta = (ClampMin = "0.0"))
+	float DefaultCombatRunSpeed = 460.0f;
 
 	// ─── 受击减速兜底配置（当未配置 EnemyDataAsset 时生效） ───
 	/** 未配置数据资产时是否开启受击减速 */

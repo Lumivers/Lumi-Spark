@@ -1,6 +1,7 @@
 ﻿#include "LSAIController.h"
 #include "LSEnemyBase.h"
 #include "LSEnemyDataAsset.h"
+#include "Character/LSCharacterBase.h"
 #include "Combat/LSThreatComponent.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
@@ -106,6 +107,12 @@ void ALSAIController::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowi
 	}
 
 	AActor* Target = CurrentChaseTarget.Get();
+	if (Result.IsSuccess() && ControlledEnemy->CanAttackTarget(Target))
+	{
+		ControlledEnemy->TryStartAttack(Target);
+		return;
+	}
+
 	TryLedgeDropTowardTarget(Target);
 	// 不在 OnMoveCompleted 回调栈内同步重发 MoveToActor，交由 ChaseMonitorTimerHandle 下一周期异步续接，彻底杜绝 AIModule 同步重入栈溢出
 }
@@ -116,6 +123,12 @@ void ALSAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus S
 
 	if (Stimulus.WasSuccessfullySensed())
 	{
+		// 过滤友方怪物、已倒地或阵亡目标，避免误唤醒或重置失视计时
+		if (!IsValidCombatTarget(Actor))
+		{
+			return;
+		}
+
 		// 清除脱失记忆计时
 		GetWorldTimerManager().ClearTimer(LoseSightTimerHandle);
 
@@ -136,11 +149,35 @@ void ALSAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus S
 	else
 	{
 		// 目标丢失视野，启动 5.0 秒记忆倒计时
-		if (Actor == GetTargetActor())
+		if (Actor == GetTargetActor() || Actor == CurrentChaseTarget.Get())
 		{
 			GetWorldTimerManager().SetTimer(LoseSightTimerHandle, this, &ALSAIController::HandleLoseSightExpired, LoseSightDuration, false);
 		}
 	}
+}
+
+bool ALSAIController::IsValidCombatTarget(const AActor* Candidate) const
+{
+	if (!Candidate || Candidate == GetPawn() || Candidate->IsA<ALSEnemyBase>())
+	{
+		return false;
+	}
+
+	if (const ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(Candidate))
+	{
+		return !LSChar->IsDead() && !LSChar->IsDowned();
+	}
+
+	return !Candidate->ActorHasTag(TEXT("State.Dead")) && !Candidate->ActorHasTag(TEXT("State.Downed"));
+}
+
+float ALSAIController::ComputeMoveAcceptanceRadius() const
+{
+	if (!ControlledEnemy.IsValid())
+	{
+		return 120.0f;
+	}
+	return FMath::Clamp(ControlledEnemy->GetPreferredAttackRange() * 0.65f, 60.0f, 140.0f);
 }
 
 void ALSAIController::UpdateBestTarget()
@@ -152,11 +189,15 @@ void ALSAIController::UpdateBestTarget()
 	{
 		if (ULSThreatComponent* ThreatComp = ControlledEnemy->GetThreatComponent())
 		{
-			BestTarget = ThreatComp->GetHighestThreatTarget();
+			AActor* ThreatTarget = ThreatComp->GetHighestThreatTarget();
+			if (IsValidCombatTarget(ThreatTarget))
+			{
+				BestTarget = ThreatTarget;
+			}
 		}
 	}
 
-	// 若仇恨表无目标，则从感知已看到的敌人列表中挑选最近目标
+	// 若仇恨表无有效目标，则从感知已看到的合法敌对目标列表中挑选最近者
 	if (!BestTarget && AIPerceptionComp && SightConfig)
 	{
 		TArray<AActor*> PerceivedActors;
@@ -167,7 +208,7 @@ void ALSAIController::UpdateBestTarget()
 
 		for (AActor* Perceived : PerceivedActors)
 		{
-			if (Perceived && Perceived != GetPawn())
+			if (IsValidCombatTarget(Perceived))
 			{
 				const float DistSq = FVector::DistSquared(MyLoc, Perceived->GetActorLocation());
 				if (DistSq < ClosestDistSq)
@@ -187,7 +228,7 @@ void ALSAIController::UpdateBestTarget()
 
 void ALSAIController::ForceAggroTarget(AActor* Target)
 {
-	if (!Target)
+	if (!IsValidCombatTarget(Target))
 	{
 		return;
 	}
@@ -205,7 +246,7 @@ void ALSAIController::ForceAggroTarget(AActor* Target)
 
 void ALSAIController::ApplyCombatTarget(AActor* Target)
 {
-	if (!Target)
+	if (!IsValidCombatTarget(Target))
 	{
 		return;
 	}
@@ -232,22 +273,40 @@ void ALSAIController::ApplyCombatTarget(AActor* Target)
 		ControlledEnemy->SetCombatMovementSpeed(true);
 	}
 
-	// 4. 原生战术行为兜底：若未挂接/未运行行为树，直接驱动 MoveToActor 贴身逼近（近战 120cm 距离）
+	// 4. 原生战术行为兜底：若未挂接/未运行行为树，直接驱动追击并在进入攻击距离时出招
 	if (!BrainComponent || !BrainComponent->IsRunning())
 	{
 		CurrentChaseTarget = Target;
-		MoveToActor(Target, 120.0f);
+
+		if (ControlledEnemy.IsValid())
+		{
+			if (ControlledEnemy->CanAttackTarget(Target))
+			{
+				StopMovement();
+				ControlledEnemy->TryStartAttack(Target);
+			}
+			else if (!ControlledEnemy->IsAttackInProgress())
+			{
+				MoveToActor(Target, ComputeMoveAcceptanceRadius());
+			}
+		}
 
 		if (!GetWorldTimerManager().IsTimerActive(ChaseMonitorTimerHandle))
 		{
-			GetWorldTimerManager().SetTimer(ChaseMonitorTimerHandle, this, &ALSAIController::HandleChaseMonitorTick, 0.35f, true);
+			GetWorldTimerManager().SetTimer(
+				ChaseMonitorTimerHandle,
+				this,
+				&ALSAIController::HandleChaseMonitorTick,
+				FMath::Max(0.05f, ChaseMonitorInterval),
+				true
+			);
 		}
 	}
 }
 
 void ALSAIController::HandleChaseMonitorTick()
 {
-	if (!ControlledEnemy.IsValid() || ControlledEnemy->IsDead() || !CurrentChaseTarget.IsValid())
+	if (!ControlledEnemy.IsValid() || ControlledEnemy->IsDead())
 	{
 		GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
 		return;
@@ -259,7 +318,41 @@ void ALSAIController::HandleChaseMonitorTick()
 		return;
 	}
 
+	if (!CurrentChaseTarget.IsValid() || !IsValidCombatTarget(CurrentChaseTarget.Get()))
+	{
+		CurrentChaseTarget = nullptr;
+		ClearFocus(EAIFocusPriority::Gameplay);
+		StopMovement();
+		UpdateBestTarget();
+		if (!CurrentChaseTarget.IsValid())
+		{
+			GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
+			ControlledEnemy->SetCombatMovementSpeed(false);
+		}
+		return;
+	}
+
 	AActor* Target = CurrentChaseTarget.Get();
+
+	// 正在蓄力前摇、前扑出招或硬直期间：保持注视并暂停寻路移动，避免与攻击动作打架
+	if (ControlledEnemy->IsAttackInProgress())
+	{
+		SetFocus(Target);
+		if (GetMoveStatus() != EPathFollowingStatus::Idle)
+		{
+			StopMovement();
+		}
+		return;
+	}
+
+	// 进入攻击条件范围：立即停步起手出招
+	if (ControlledEnemy->CanAttackTarget(Target))
+	{
+		StopMovement();
+		ControlledEnemy->TryStartAttack(Target);
+		return;
+	}
+
 	if (TryLedgeDropTowardTarget(Target))
 	{
 		return;
@@ -268,12 +361,13 @@ void ALSAIController::HandleChaseMonitorTick()
 	// 落地或停滞后自动续接寻路，避免跳过平台后停在地面原地发呆
 	if (GetMoveStatus() == EPathFollowingStatus::Idle)
 	{
+		const float AcceptanceRadius = ComputeMoveAcceptanceRadius();
 		if (const UCharacterMovementComponent* MoveComp = ControlledEnemy->GetCharacterMovement())
 		{
 			if (MoveComp->IsMovingOnGround() &&
-				FVector::DistSquared2D(ControlledEnemy->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(160.0f))
+				FVector::DistSquared2D(ControlledEnemy->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(AcceptanceRadius + 30.0f))
 			{
-				MoveToActor(Target, 120.0f);
+				MoveToActor(Target, AcceptanceRadius);
 			}
 		}
 	}
@@ -282,7 +376,7 @@ void ALSAIController::HandleChaseMonitorTick()
 bool ALSAIController::TryLedgeDropTowardTarget(AActor* Target)
 {
 	UWorld* World = GetWorld();
-	if (!World || !Target || !ControlledEnemy.IsValid() || ControlledEnemy->IsDead())
+	if (!World || !Target || !ControlledEnemy.IsValid() || ControlledEnemy->IsDead() || ControlledEnemy->IsAttackInProgress())
 	{
 		return false;
 	}

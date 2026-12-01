@@ -57,6 +57,12 @@ protected:
 	// 5秒脱失记忆计时到期处理
 	void HandleLoseSightExpired();
 
+	// 校验目标是否为合法可追击/可攻击的敌对存活角色
+	bool IsValidCombatTarget(const AActor* Candidate) const;
+
+	// 基于受控敌人首选攻击距离计算寻路停止半径
+	float ComputeMoveAcceptanceRadius() const;
+
 protected:
 	// ─── 感知配置组件 ───
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AI|Perception")
@@ -86,6 +92,10 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "AI|Perception")
 	float LoseSightDuration = 5.0f;        // 丢失视野后持续追踪记忆5秒
+
+	// 原生追击与近战出招监控定时器周期（秒）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "AI|Combat", meta = (ClampMin = "0.05"))
+	float ChaseMonitorInterval = 0.15f;
 
 private:
 	FTimerHandle LoseSightTimerHandle;
