@@ -32,7 +32,7 @@ bool ALSEnemy_Melee::CanAttackTarget(const AActor* Target) const
 
 	if (const ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(Target))
 	{
-		if (LSChar->IsDead() || LSChar->IsDowned())
+		if (LSChar->IsDead() || LSChar->IsDowned() || LSChar->IsExtracted())
 		{
 			return false;
 		}
@@ -219,7 +219,7 @@ void ALSEnemy_Melee::ExecuteMeleeStrike()
 	AActor* Target = AttackTarget.Get();
 	if (const ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(Target))
 	{
-		if (LSChar->IsDead() || LSChar->IsDowned())
+		if (LSChar->IsDead() || LSChar->IsDowned() || LSChar->IsExtracted())
 		{
 			OnMeleeStrikeExecuted(Target, false);
 			return;

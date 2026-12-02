@@ -165,10 +165,10 @@ bool ALSAIController::IsValidCombatTarget(const AActor* Candidate) const
 
 	if (const ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(Candidate))
 	{
-		return !LSChar->IsDead() && !LSChar->IsDowned();
+		return !LSChar->IsDead() && !LSChar->IsDowned() && !LSChar->IsExtracted();
 	}
 
-	return !Candidate->ActorHasTag(TEXT("State.Dead")) && !Candidate->ActorHasTag(TEXT("State.Downed"));
+	return !Candidate->ActorHasTag(TEXT("State.Dead")) && !Candidate->ActorHasTag(TEXT("State.Downed")) && !Candidate->ActorHasTag(TEXT("State.Extracted"));
 }
 
 float ALSAIController::ComputeMoveAcceptanceRadius() const

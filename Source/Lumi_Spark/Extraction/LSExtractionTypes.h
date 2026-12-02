@@ -116,6 +116,15 @@ enum class ELSExtractionStatus : uint8
 	MissingInAction UMETA(DisplayName = "迷失/超时 (MIA)")
 };
 
+// 全局战局结局状态（明确区分撤离胜利与全队团灭）
+UENUM(BlueprintType)
+enum class ELSRaidOutcome : uint8
+{
+	InProgress UMETA(DisplayName = "战局进行中"),
+	Extracted  UMETA(DisplayName = "撤离胜利"),
+	Wiped      UMETA(DisplayName = "全队阵亡")
+};
+
 // 单次出击战报报告
 USTRUCT(BlueprintType)
 struct LUMI_SPARK_API FLSRaidReport

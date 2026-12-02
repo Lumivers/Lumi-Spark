@@ -4,6 +4,7 @@
 #include "Blueprint/UserWidget.h"
 #include "GameplayTagContainer.h"
 #include "Core/LSTypes.h"
+#include "UI/LSFloatingHealthBarWidget.h"
 #include "LSUHDWidget.generated.h"
 
 class ALSWeaponBase;
@@ -13,10 +14,56 @@ class ULSSkillComponent;
 class ULSHealthComponent;
 class ULSStaminaComponent;
 class ULSEnergyComponent;
+class UBorder;
+class UButton;
+class UHorizontalBox;
 class UImage;
 class UProgressBar;
+class USizeBox;
 class UTextBlock;
+class UTexture2D;
+class UVerticalBox;
 struct FLSRaidReport;
+
+// 右下角单把武器槽位 UI 控件集合
+USTRUCT()
+struct FLSHUDWeaponSlotWidgets
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> CardBorder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> AccentStrip = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> SlotIndexText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UImage> WeaponIconImage = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> FallbackEmblemBorder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> FallbackEmblemText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> WeaponNameText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> ElementBadgeBorder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ElementBadgeText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UImage> ElementBadgeIcon = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> AmmoText = nullptr;
+};
 
 // 局内限量伤害跳字运行时条目
 USTRUCT()
@@ -45,6 +92,7 @@ public:
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 	
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "HUD|Crosshair")
 	float GetCurrentSpreadRatio() const;
@@ -369,9 +417,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HUD|HitMarker")
 	void TriggerHitMarker(bool bIsHeadshot);
 
-	// 更新局内撤离倒计时条（供 PlayerController 撤离 RPC 直接驱动，免去屏幕左上角调试文字）
+	// 更新局内撤离倒计时条（含场内存活敌人实时时间惩罚同步）
 	UFUNCTION(BlueprintCallable, Category = "HUD|Extraction")
-	void UpdateExtractionProgress(const FText& PointName, float Progress, float RemainingSeconds);
+	void UpdateExtractionProgress(const FText& PointName, float Progress, float RemainingSeconds, int32 AliveEnemyCount = 0, float PenaltySeconds = 0.0f);
 
 	// 隐藏局内撤离倒计时条（离开撤离区时调用）
 	UFUNCTION(BlueprintCallable, Category = "HUD|Extraction")
@@ -380,6 +428,17 @@ public:
 	// 显示撤离成功结算横幅
 	UFUNCTION(BlueprintCallable, Category = "HUD|Extraction")
 	void ShowExtractionSuccess(const FLSRaidReport& Report);
+
+	// 幂等触发团灭结算表现（防止 EventBus 与 Client_OnRaidWiped 重复触发）
+	UFUNCTION(BlueprintCallable, Category = "HUD|Coop")
+	void NotifyRaidWiped();
+
+	// 显示或隐藏 Esc 暂停菜单
+	UFUNCTION(BlueprintCallable, Category = "HUD|Menu")
+	void SetPauseMenuVisible(bool bVisible);
+
+	UFUNCTION(BlueprintPure, Category = "HUD|Menu")
+	bool IsPauseMenuVisible() const { return bIsPauseMenuVisible; }
 
 	// 统一更新交互提示（同步驱动 C++ 自动构建控件与蓝图事件 OnInteractPromptUpdated）
 	UFUNCTION(BlueprintCallable, Category = "HUD|Interaction")
@@ -395,6 +454,54 @@ protected:
 
 	// 初始化交互提示与长按进度条控件（若蓝图未手动摆放则自动构建）
 	void SetupInteractHUD();
+
+	// 初始化底部血条与右下角双武器栏（自动接管折叠旧蓝图控件防重叠）
+	void SetupCombatHUD();
+
+	// 初始化独立可玩所需的胜利结算、团灭结算与 Esc 暂停菜单
+	void SetupMenuOverlays();
+
+	// 同步绑定并刷新主副双武器槽位
+	void RefreshWeaponSlots();
+	void UpdateWeaponSlotsDisplay();
+	void UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHealth);
+	void UnbindWeaponSlotListeners();
+
+	UButton* CreateStyledMenuButton(const FName& ButtonName, const FText& ButtonLabel, const FLinearColor& ButtonColor);
+	UBorder* BuildModalMenuOverlay(const FName& OverlayName, const FText& TitleText, const FLinearColor& TitleColor, const FText& DefaultSubtitle, TObjectPtr<UTextBlock>& OutSubtitleText, const TArray<TPair<FText, FLinearColor>>& ButtonSpecs, TArray<UButton*>& OutButtons);
+
+	// 兼容旧版 WBP_LSUHD 内摆放的零散控件（开启 C++ 程序化战斗 HUD 时自动折叠）
+	UPROPERTY(meta = (BindWidgetOptional), BlueprintReadOnly, Category = "HUD|Legacy")
+	TObjectPtr<UProgressBar> Bar_Health = nullptr;
+
+	UPROPERTY(meta = (BindWidgetOptional), BlueprintReadOnly, Category = "HUD|Legacy")
+	TObjectPtr<UTextBlock> Txt_Ammo = nullptr;
+
+	// 是否启用 C++ 自动构建的底部血条与右下角双武器栏（开启后自动折叠旧版 Bar_Health / Txt_Ammo）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|CombatUI")
+	bool bEnableProceduralCombatHUD = true;
+
+	// 是否启用 C++ 自动构建的结算重开/退出及 Esc 暂停菜单
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Menu")
+	bool bEnableEndGameAndPauseMenus = true;
+
+	// 按武器类型标签映射的图标纹理（可在 WBP_LSUHD 细节面板自由补充或替换）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|WeaponUI")
+	TMap<FGameplayTag, TObjectPtr<UTexture2D>> WeaponTypeIcons;
+
+	// 当某武器类型未配置图标纹理时显示的紧凑代号徽章（如 榴弹 / 霰弹）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|WeaponUI")
+	TMap<FGameplayTag, FText> WeaponTypeFallbackLabels;
+
+	// 武器元素标签色标样式（可在 WBP_LSUHD 调整颜色、简字与可选图标）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|WeaponUI")
+	TMap<FGameplayTag, FLSElementAuraBadgeStyle> WeaponElementStyles;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Health")
+	FLinearColor HealthBarNormalColor = FLinearColor(0.18f, 0.90f, 0.54f, 1.0f);
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Health")
+	FLinearColor HealthBarLowColor = FLinearColor(0.96f, 0.22f, 0.22f, 1.0f);
 
 	// 是否启用 C++ 自动创建的交互提示与长按进度条（若蓝图已自绘可通过此开关关闭）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Interaction")
@@ -481,6 +588,21 @@ private:
 	UFUNCTION()
 	void HandleEnemyKilled(AActor* Victim, AActor* Killer);
 
+	UFUNCTION()
+	void HandleSlotWeaponAmmoChanged(int32 CurrentAmmo, int32 MagazineSize, int32 ReserveAmmo);
+
+	UFUNCTION()
+	void HandleSlotWeaponReloadStateChanged();
+
+	UFUNCTION()
+	void HandleResumeMenuClicked();
+
+	UFUNCTION()
+	void HandleRestartMenuClicked();
+
+	UFUNCTION()
+	void HandleQuitMenuClicked();
+
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<ALSCharacterBase> BoundCharacter = nullptr;
@@ -510,6 +632,9 @@ private:
 	TObjectPtr<UProgressBar> ExtractionProgressBar = nullptr;
 
 	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ExtractionPenaltyText = nullptr;
+
+	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> ExtractionResultText = nullptr;
 
 	UPROPERTY(Transient)
@@ -518,7 +643,52 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UProgressBar> InteractProgressBar = nullptr;
 
+	// 底部血条与右下角双武器栏运行时控件
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> PlayerHealthContainer = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UProgressBar> PlayerHealthBar = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> PlayerHealthValueText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UVerticalBox> WeaponRackContainer = nullptr;
+
+	UPROPERTY(Transient)
+	FLSHUDWeaponSlotWidgets WeaponSlotCards[2];
+
+	TWeakObjectPtr<ALSWeaponBase> BoundSlotWeapons[2];
+
+	// 胜利结算 / 团灭结算 / Esc 暂停遮罩菜单
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> ExtractionSuccessOverlay = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ExtractionSuccessDetailText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> RaidWipeOverlay = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> RaidWipeDetailText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> PauseMenuOverlay = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> PauseMenuDetailText = nullptr;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UButton>> RegisteredMenuButtons;
+
+	bool bIsPauseMenuVisible = false;
+	float CachedPlayerHealth = 1000.0f;
+	float CachedPlayerMaxHealth = 1000.0f;
+
 	FText CachedExtractionPointName;
+	bool bHasNotifiedRaidWiped = false;
 	double LastHitSoundTime = -1.0;
 	double LastKillTime = -100.0;
 	int32 CurrentKillCombo = 0;

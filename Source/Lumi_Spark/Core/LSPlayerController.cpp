@@ -19,11 +19,21 @@
 #include "Enemy/LSEnemyBase.h"
 #include "InputMappingContext.h"
 #include "Engine/OverlapResult.h"
+#include "Net/UnrealNetwork.h"
+#include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Core/LSGameState.h"
 ALSPlayerController::ALSPlayerController()
 {
 	bShowMouseCursor = false;
 	BackpackComponent = CreateDefaultSubobject<ULSBackpackComponent>(TEXT("BackpackComponent"));
 	CorrosionComponent = CreateDefaultSubobject<ULSCorrosionComponent>(TEXT("CorrosionComponent"));
+}
+
+void ALSPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ALSPlayerController, bHasExtracted);
 }
 
 void ALSPlayerController::BeginPlay()
@@ -171,6 +181,12 @@ void ALSPlayerController::SetupInputComponent()
 		// 开发专属调试快捷键：按 [B] 或 小键盘 [+] 一键在准星前方召唤测试敌人
 		InputComponent->BindKey(EKeys::B, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
 		InputComponent->BindKey(EKeys::Add, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
+
+		// 独立可执行版暂停菜单热键（Esc 正式打包用，P 兼作编辑器 PIE 调试用，均需在暂停期保持响应）
+		FInputKeyBinding& EscPauseBinding = InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ALSPlayerController::HandleTogglePauseKey);
+		EscPauseBinding.bExecuteWhenPaused = true;
+		FInputKeyBinding& PPauseBinding = InputComponent->BindKey(EKeys::P, IE_Pressed, this, &ALSPlayerController::HandleTogglePauseKey);
+		PPauseBinding.bExecuteWhenPaused = true;
 	}
 }
 
@@ -578,6 +594,108 @@ void ALSPlayerController::HandleSwitchToSlot2()
 void ALSPlayerController::HandleSwitchToSlot3()
 {
 	// 预留战术槽位
+}
+
+void ALSPlayerController::HandleTogglePauseKey()
+{
+	TogglePauseMenu();
+}
+
+void ALSPlayerController::TogglePauseMenu()
+{
+	SetPauseMenuOpen(!bIsPauseMenuOpen);
+}
+
+void ALSPlayerController::SetPauseMenuOpen(bool bOpen)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	// 战局已结束（撤离结算或全队团灭界面显示中）不允许再叠加打开暂停菜单
+	if (bHasExtracted || bIsRaidEndedForPlayer)
+	{
+		bOpen = false;
+	}
+	else if (const ALSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ALSGameState>() : nullptr)
+	{
+		if (GS->IsRaidEnded())
+		{
+			bOpen = false;
+		}
+	}
+
+	if (bIsPauseMenuOpen == bOpen)
+	{
+		return;
+	}
+
+	bIsPauseMenuOpen = bOpen;
+
+	if (bIsPauseMenuOpen)
+	{
+		// 打开暂停前强制中止开火/开镜/交互长按，避免恢复游戏时状态残留
+		HandleFireCompleted();
+		HandleADSCompleted();
+		HandleInteractCompleted();
+		if (ALSCharacterBase* LSChar = GetPawn<ALSCharacterBase>())
+		{
+			if (ULSThrowableComponent* ThrowComp = LSChar->GetThrowableComponent())
+			{
+				if (ThrowComp->IsAimingThrow())
+				{
+					ThrowComp->StopAimingThrow(true);
+				}
+			}
+		}
+
+		SetPause(true);
+		SwitchToUIInputMode();
+	}
+	else
+	{
+		SetPause(false);
+		SwitchToGameInputMode();
+	}
+
+	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+	{
+		HUD->SetPauseMenuVisible(bIsPauseMenuOpen);
+	}
+}
+
+void ALSPlayerController::RestartCurrentRaid()
+{
+	SetPause(false);
+	bIsPauseMenuOpen = false;
+	bIsRaidEndedForPlayer = false;
+	bHasExtracted = false;
+
+	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+	{
+		HUD->SetPauseMenuVisible(false);
+	}
+
+	SwitchToGameInputMode();
+
+	if (UWorld* World = GetWorld())
+	{
+		const FString LevelName = UGameplayStatics::GetCurrentLevelName(this, true);
+		if (!LevelName.IsEmpty())
+		{
+			UGameplayStatics::OpenLevel(this, FName(*LevelName));
+		}
+		else
+		{
+			RestartLevel();
+		}
+	}
+}
+
+void ALSPlayerController::QuitGameToDesktop()
+{
+	UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
 }
 
 void ALSPlayerController::HandleCycleCharacter(const FInputActionValue& Value)
@@ -1041,28 +1159,45 @@ void ALSPlayerController::LSPrintCorrosion()
 	));
 }
 
-void ALSPlayerController::Client_OnExtractionCountdownStarted_Implementation(const FText& PointName, float Duration)
+void ALSPlayerController::Client_OnExtractionCountdownStarted_Implementation(const FText& PointName, float Duration, int32 AliveEnemyCount, float PenaltySeconds)
 {
+	if (bHasExtracted)
+	{
+		return;
+	}
+
 	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
 	{
-		HUD->UpdateExtractionProgress(PointName, 0.0f, Duration);
+		HUD->UpdateExtractionProgress(PointName, 0.0f, Duration, AliveEnemyCount, PenaltySeconds);
 	}
 	LS_SCREEN_DEBUG(1101, 3.0f, FColor::Cyan,
-		FString::Printf(TEXT("🚨 正在撤离 [%s] - 保持在区域内 (%.1f 秒)..."), *PointName.ToString(), Duration));
+		FString::Printf(TEXT("🚨 正在撤离 [%s] - 保持在区域内 (%.1f 秒 | 存活敌人:%d +%.1fs)..."),
+			*PointName.ToString(), Duration, AliveEnemyCount, PenaltySeconds));
 }
 
-void ALSPlayerController::Client_OnExtractionCountdownProgress_Implementation(float Progress, float RemainingTime)
+void ALSPlayerController::Client_OnExtractionCountdownProgress_Implementation(float Progress, float RemainingTime, int32 AliveEnemyCount, float PenaltySeconds)
 {
+	if (bHasExtracted)
+	{
+		return;
+	}
+
 	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
 	{
-		HUD->UpdateExtractionProgress(FText::GetEmpty(), Progress, RemainingTime);
+		HUD->UpdateExtractionProgress(FText::GetEmpty(), Progress, RemainingTime, AliveEnemyCount, PenaltySeconds);
 	}
 	LS_SCREEN_DEBUG(1101, 0.5f, FColor::Cyan,
-		FString::Printf(TEXT("⏳ 撤离倒计时: %.1f 秒 [%.0f%%]"), RemainingTime, Progress * 100.0f));
+		FString::Printf(TEXT("⏳ 撤离倒计时: %.1f 秒 [%.0f%%] (存活敌人:%d +%.1fs)"),
+			RemainingTime, Progress * 100.0f, AliveEnemyCount, PenaltySeconds));
 }
 
 void ALSPlayerController::Client_OnExtractionCountdownCanceled_Implementation()
 {
+	if (bHasExtracted)
+	{
+		return;
+	}
+
 	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
 	{
 		HUD->HideExtractionProgress();
@@ -1070,15 +1205,78 @@ void ALSPlayerController::Client_OnExtractionCountdownCanceled_Implementation()
 	LS_SCREEN_DEBUG(1101, 3.0f, FColor::Yellow, TEXT("⚠️ 离开撤离区，撤离已取消！"));
 }
 
+void ALSPlayerController::EnterExtractedState(bool bHidePawn, float HideDelay)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	bHasExtracted = true;
+	CurrentInteractTarget = nullptr;
+	InteractTimer = 0.0f;
+
+	if (CorrosionComponent)
+	{
+		CorrosionComponent->SetExtractionSafe(true);
+	}
+
+	if (ALSCharacterBase* LSChar = GetPawn<ALSCharacterBase>())
+	{
+		LSChar->SetExtractedProtection(bHidePawn, HideDelay);
+	}
+}
+
 void ALSPlayerController::Client_OnExtractionSuccess_Implementation(const FLSRaidReport& Report)
 {
+	bHasExtracted = true;
+	bIsRaidEndedForPlayer = true;
+	bIsPauseMenuOpen = false;
+	SetPause(false);
+	bIsAiming = false;
+	bIsFiring = false;
+	bHoldFireStance = false;
+	GetWorldTimerManager().ClearTimer(FirePoseHoldTimerHandle);
+	CurrentInteractTarget = nullptr;
+	InteractTimer = 0.0f;
+
 	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
 	{
+		HUD->SetPauseMenuVisible(false);
+		HUD->UpdateInteractProgress(0.0f);
+		HUD->UpdateInteractPrompt(false, FText::GetEmpty());
 		HUD->ShowExtractionSuccess(Report);
 	}
 	LS_SCREEN_DEBUG(-1, 8.0f, FColor::Green,
 		FString::Printf(TEXT("🎉 撤离成功！带出物资估值: %.0f 金币 | 物品数: %d"),
 			Report.TotalExtractedValue, Report.ExtractedItemCount));
+
+	SwitchToUIInputMode();
+	if (APawn* ControlledPawn = GetPawn())
+	{
+		ControlledPawn->DisableInput(this);
+	}
+}
+
+void ALSPlayerController::Client_OnRaidWiped_Implementation()
+{
+	bIsRaidEndedForPlayer = true;
+	bIsPauseMenuOpen = false;
+	SetPause(false);
+	bIsAiming = false;
+	bIsFiring = false;
+	bHoldFireStance = false;
+	GetWorldTimerManager().ClearTimer(FirePoseHoldTimerHandle);
+	CurrentInteractTarget = nullptr;
+	InteractTimer = 0.0f;
+
+	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+	{
+		HUD->SetPauseMenuVisible(false);
+		HUD->UpdateInteractProgress(0.0f);
+		HUD->UpdateInteractPrompt(false, FText::GetEmpty());
+		HUD->NotifyRaidWiped();
+	}
 
 	SwitchToUIInputMode();
 	if (APawn* ControlledPawn = GetPawn())

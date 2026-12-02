@@ -2,6 +2,7 @@
 #include "Weapon/LSWeaponBase.h"
 #include "Weapon/LSWeaponComponent.h"
 #include "Core/LSEventBus.h"
+#include "Core/LSPlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Character/LSCharacterBase.h"
 #include "Character/LSCameraComponent.h"
@@ -9,16 +10,30 @@
 #include "Character/LSStaminaComponent.h"
 #include "Character/LSEnergyComponent.h"
 #include "Character/LSSkillComponent.h"
+#include "Components/Border.h"
+#include "Components/Button.h"
 #include "Components/Image.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
+#include "Components/Spacer.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
+#include "Brushes/SlateColorBrush.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
+#include "Engine/Texture2D.h"
 #include "Extraction/LSExtractionTypes.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Rendering/DrawElements.h"
+#include "Styling/SlateTypes.h"
+#include "InputCoreTypes.h"
 
 ULSHUDWidget::ULSHUDWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -38,6 +53,28 @@ ULSHUDWidget::ULSHUDWidget(const FObjectInitializer& ObjectInitializer)
 	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Shatter, FText::FromString(TEXT("碎裂")));
 	ReactionDisplayNames.Add(LSTags::TAG_Reaction_Freeze, FText::FromString(TEXT("冻结")));
 	ReactionDisplayNames.Add(LSTags::TAG_Reaction_ElectroCharged, FText::FromString(TEXT("感电")));
+
+	// 右下角武器栏元素色标与简字默认样式
+	auto AddElementStyle = [this](const FGameplayTag& Tag, const TCHAR* Label, const FLinearColor& Tint, const FLinearColor& Bg)
+	{
+		FLSElementAuraBadgeStyle Style;
+		Style.DisplayLabel = FText::FromString(Label);
+		Style.TintColor = Tint;
+		Style.BackgroundColor = Bg;
+		WeaponElementStyles.Add(Tag, MoveTemp(Style));
+	};
+	AddElementStyle(LSTags::TAG_Element_Cryo, TEXT("冰"), FLinearColor(0.45f, 0.93f, 1.0f, 1.0f), FLinearColor(0.06f, 0.18f, 0.28f, 0.95f));
+	AddElementStyle(LSTags::TAG_Element_Pyro, TEXT("火"), FLinearColor(1.0f, 0.48f, 0.16f, 1.0f), FLinearColor(0.28f, 0.08f, 0.03f, 0.95f));
+	AddElementStyle(LSTags::TAG_Element_Electro, TEXT("雷"), FLinearColor(0.80f, 0.46f, 1.0f, 1.0f), FLinearColor(0.18f, 0.07f, 0.28f, 0.95f));
+	AddElementStyle(LSTags::TAG_Element_Hydro, TEXT("水"), FLinearColor(0.24f, 0.70f, 1.0f, 1.0f), FLinearColor(0.05f, 0.14f, 0.28f, 0.95f));
+	AddElementStyle(LSTags::TAG_Element_Anemo, TEXT("风"), FLinearColor(0.36f, 0.95f, 0.78f, 1.0f), FLinearColor(0.05f, 0.20f, 0.16f, 0.95f));
+	AddElementStyle(LSTags::TAG_Element_Geo, TEXT("岩"), FLinearColor(1.0f, 0.82f, 0.24f, 1.0f), FLinearColor(0.22f, 0.16f, 0.04f, 0.95f));
+
+	WeaponTypeFallbackLabels.Add(LSTags::TAG_Weapon_Type_Rifle, FText::FromString(TEXT("步枪")));
+	WeaponTypeFallbackLabels.Add(LSTags::TAG_Weapon_Type_Launcher, FText::FromString(TEXT("榴弹")));
+	WeaponTypeFallbackLabels.Add(LSTags::TAG_Weapon_Type_Shotgun, FText::FromString(TEXT("霰弹")));
+	WeaponTypeFallbackLabels.Add(LSTags::TAG_Weapon_Type_SMG, FText::FromString(TEXT("冲锋")));
+	WeaponTypeFallbackLabels.Add(LSTags::TAG_Weapon_Type_Sniper, FText::FromString(TEXT("狙击")));
 }
 
 void ULSHUDWidget::NativeConstruct()
@@ -51,31 +88,44 @@ void ULSHUDWidget::NativeConstruct()
 		HitMarker_Image->SetRenderOpacity(0.0f);
 	}
 
-	// 自动配置或接管四向分体准星线条与对角 45° HitMarker 线条
+	// 自动配置或接管四向分体准星线条、撤离/交互 HUD、底部血条、双武器栏及菜单遮罩
 	SetupCrosshairLines();
 	SetupExtractionHUD();
 	SetupInteractHUD();
+	SetupCombatHUD();
+	SetupMenuOverlays();
 
-	APawn* OwningPawn = GetOwningPlayerPawn();
-	if (!OwningPawn) return;
-	
-	CachedWeaponComp = OwningPawn->FindComponentByClass<ULSWeaponComponent>();
-	if (CachedWeaponComp)
-	{
-		CachedWeaponComp->OnWeaponChanged.AddDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
-		BindToWeapon(CachedWeaponComp->GetCurrentWeapon());
-	}
-	
+	// 无论 Pawn 是否已完成附身，先订阅全局事件总线，避免开局时序差漏订阅
 	if (ULSEventBus* EventBus = ULSEventBus::Get(this))
 	{
 		EventBus->OnDamageDealt.AddDynamic(this, &ULSHUDWidget::HandleDamageDealt);
 		EventBus->OnEnemyKilled.AddDynamic(this, &ULSHUDWidget::HandleEnemyKilled);
 		EventBus->OnRaidWiped.AddDynamic(this, &ULSHUDWidget::HandleGlobalRaidWiped);
 	}
+
+	APawn* OwningPawn = GetOwningPlayerPawn();
+	if (!OwningPawn) return;
+
+	if (ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(OwningPawn))
+	{
+		BindToCharacter(LSChar);
+	}
+	else
+	{
+		CachedWeaponComp = OwningPawn->FindComponentByClass<ULSWeaponComponent>();
+		if (CachedWeaponComp)
+		{
+			CachedWeaponComp->OnWeaponChanged.AddDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
+			BindToWeapon(CachedWeaponComp->GetCurrentWeapon());
+			RefreshWeaponSlots();
+		}
+	}
 }
 
 void ULSHUDWidget::NativeDestruct()
 {
+	UnbindWeaponSlotListeners();
+
 	if (CachedWeaponComp)
 	{
 		CachedWeaponComp->OnWeaponChanged.RemoveDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
@@ -90,6 +140,14 @@ void ULSHUDWidget::NativeDestruct()
 		EventBus->OnEnemyKilled.RemoveDynamic(this, &ULSHUDWidget::HandleEnemyKilled);
 		EventBus->OnRaidWiped.RemoveDynamic(this, &ULSHUDWidget::HandleGlobalRaidWiped);
 	}
+	for (UButton* Btn : RegisteredMenuButtons)
+	{
+		if (Btn)
+		{
+			Btn->OnClicked.RemoveAll(this);
+		}
+	}
+	RegisteredMenuButtons.Empty();
 	
 	Super::NativeDestruct();
 }
@@ -208,10 +266,24 @@ void ULSHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 		FiringSpreadRatio = CurrentBoundWeapon->GetSpreadRatio();
 	}
 
-	// 自动容错获取当前控制的角色
+	// 自动容错获取当前控制的角色并在首次发现时自动完成完整组件绑定
 	if (!BoundCharacter)
 	{
-		BoundCharacter = Cast<ALSCharacterBase>(GetOwningPlayerPawn());
+		if (ALSCharacterBase* FoundChar = Cast<ALSCharacterBase>(GetOwningPlayerPawn()))
+		{
+			BindToCharacter(FoundChar);
+		}
+	}
+
+	// 若主副武器是服务端异步复制生成的，检测到槽位指针变化时自动补齐绑定并刷新右下角武器栏
+	if (bEnableProceduralCombatHUD && CachedWeaponComp)
+	{
+		if (BoundSlotWeapons[0].Get() != CachedWeaponComp->GetPrimaryWeapon()
+			|| BoundSlotWeapons[1].Get() != CachedWeaponComp->GetSecondaryWeapon()
+			|| CurrentBoundWeapon != CachedWeaponComp->GetCurrentWeapon())
+		{
+			RefreshWeaponSlots();
+		}
 	}
 
 	// 2. 检测角色状态（开镜、水平跑动速度、滞空、蹲伏）
@@ -416,6 +488,7 @@ void ULSHUDWidget::BindToWeapon(ALSWeaponBase* Weapon)
 void ULSHUDWidget::HandleWeaponChanged(ALSWeaponBase* NewWeapon)
 {
 	BindToWeapon(NewWeapon);
+	UpdateWeaponSlotsDisplay();
 }
 
 void ULSHUDWidget::HandleAmmoChanged(int32 CurrentAmmo, int32 MagazineSize, int32 ReserveAmmo)
@@ -638,6 +711,31 @@ void ULSHUDWidget::SetupExtractionHUD()
 		}
 	}
 
+	if (!ExtractionPenaltyText)
+	{
+		ExtractionPenaltyText = NewObject<UTextBlock>(this, FName("Auto_Extraction_Penalty"));
+		if (ExtractionPenaltyText)
+		{
+			ExtractionPenaltyText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.78f, 0.25f, 1.0f)));
+			ExtractionPenaltyText->SetJustification(ETextJustify::Center);
+			ExtractionPenaltyText->SetShadowOffset(FVector2D(1.5f, 1.5f));
+			ExtractionPenaltyText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+			FSlateFontInfo FontInfo = ExtractionPenaltyText->GetFont();
+			FontInfo.Size = 14;
+			ExtractionPenaltyText->SetFont(FontInfo);
+			ExtractionPenaltyText->SetVisibility(ESlateVisibility::Collapsed);
+
+			if (UCanvasPanelSlot* PanelSlot = RootCanvas->AddChildToCanvas(ExtractionPenaltyText))
+			{
+				PanelSlot->SetAnchors(FAnchors(0.5f, 0.0f, 0.5f, 0.0f));
+				PanelSlot->SetAlignment(FVector2D(0.5f, 0.0f));
+				PanelSlot->SetPosition(FVector2D(0.0f, 102.0f));
+				PanelSlot->SetAutoSize(true);
+				PanelSlot->SetZOrder(10);
+			}
+		}
+	}
+
 	if (!ExtractionResultText)
 	{
 		ExtractionResultText = NewObject<UTextBlock>(this, FName("Auto_Extraction_Result"));
@@ -664,9 +762,9 @@ void ULSHUDWidget::SetupExtractionHUD()
 	}
 }
 
-void ULSHUDWidget::UpdateExtractionProgress(const FText& PointName, float Progress, float RemainingSeconds)
+void ULSHUDWidget::UpdateExtractionProgress(const FText& PointName, float Progress, float RemainingSeconds, int32 AliveEnemyCount, float PenaltySeconds)
 {
-	if (!ExtractionTitleText || !ExtractionProgressBar)
+	if (!ExtractionTitleText || !ExtractionProgressBar || !ExtractionPenaltyText)
 	{
 		SetupExtractionHUD();
 	}
@@ -675,6 +773,8 @@ void ULSHUDWidget::UpdateExtractionProgress(const FText& PointName, float Progre
 	{
 		CachedExtractionPointName = PointName;
 	}
+
+	const bool bHasPenalty = (AliveEnemyCount > 0 && PenaltySeconds > KINDA_SMALL_NUMBER);
 
 	if (ExtractionTitleText)
 	{
@@ -687,8 +787,28 @@ void ULSHUDWidget::UpdateExtractionProgress(const FText& PointName, float Progre
 
 	if (ExtractionProgressBar)
 	{
+		ExtractionProgressBar->SetFillColorAndOpacity(bHasPenalty
+			? FLinearColor(1.0f, 0.68f, 0.18f, 1.0f)
+			: FLinearColor(0.18f, 0.92f, 0.68f, 1.0f));
 		ExtractionProgressBar->SetPercent(FMath::Clamp(Progress, 0.0f, 1.0f));
 		ExtractionProgressBar->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+
+	if (ExtractionPenaltyText)
+	{
+		if (bHasPenalty)
+		{
+			ExtractionPenaltyText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.78f, 0.25f, 1.0f)));
+			ExtractionPenaltyText->SetText(FText::FromString(FString::Printf(
+				TEXT("⚠️ 场内存活 %d 名敌人 · 撤离延时 +%.1fs（清怪可实时缩短）"),
+				AliveEnemyCount, PenaltySeconds)));
+		}
+		else
+		{
+			ExtractionPenaltyText->SetColorAndOpacity(FSlateColor(FLinearColor(0.45f, 1.0f, 0.72f, 1.0f)));
+			ExtractionPenaltyText->SetText(FText::FromString(TEXT("✅ 敌情已肃清 · 标准撤离速率")));
+		}
+		ExtractionPenaltyText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
 
@@ -703,11 +823,51 @@ void ULSHUDWidget::HideExtractionProgress()
 		ExtractionProgressBar->SetVisibility(ESlateVisibility::Collapsed);
 		ExtractionProgressBar->SetPercent(0.0f);
 	}
+	if (ExtractionPenaltyText)
+	{
+		ExtractionPenaltyText->SetVisibility(ESlateVisibility::Collapsed);
+	}
 }
 
 void ULSHUDWidget::ShowExtractionSuccess(const FLSRaidReport& Report)
 {
 	HideExtractionProgress();
+	SetPauseMenuVisible(false);
+	if (RaidWipeOverlay)
+	{
+		RaidWipeOverlay->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (ExtractionResultText)
+	{
+		ExtractionResultText->SetVisibility(ESlateVisibility::Collapsed);
+	}
+
+	if (!ExtractionSuccessOverlay && bEnableEndGameAndPauseMenus)
+	{
+		SetupMenuOverlays();
+	}
+
+	if (ExtractionSuccessOverlay)
+	{
+		if (ExtractionSuccessDetailText)
+		{
+			const TCHAR* HazardName = TEXT("中等");
+			switch (Report.HazardLevel)
+			{
+			case ELSHazardDifficulty::Low:     HazardName = TEXT("低危"); break;
+			case ELSHazardDifficulty::Medium:  HazardName = TEXT("中等"); break;
+			case ELSHazardDifficulty::Hard:    HazardName = TEXT("困难"); break;
+			case ELSHazardDifficulty::Extreme: HazardName = TEXT("高危"); break;
+			}
+			const FString Detail = FString::Printf(
+				TEXT("战区等级: %s\n带出物资: %d 件   |   总估值: %.0f 金币"),
+				HazardName, Report.ExtractedItemCount, Report.TotalExtractedValue);
+			ExtractionSuccessDetailText->SetText(FText::FromString(Detail));
+		}
+		ExtractionSuccessOverlay->SetVisibility(ESlateVisibility::Visible);
+		return;
+	}
+
 	if (!ExtractionResultText)
 	{
 		SetupExtractionHUD();
@@ -837,6 +997,10 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
     if (NewCharacter == BoundCharacter && BoundCharacter != nullptr) return;
 
     // 1. 直连解绑旧组件的委托
+    if (CachedWeaponComp)
+    {
+        CachedWeaponComp->OnWeaponChanged.RemoveDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
+    }
     if (BoundHealthComp)
     {
         BoundHealthComp->OnHealthChanged.RemoveDynamic(this, &ULSHUDWidget::HandleHealthChanged);
@@ -858,10 +1022,13 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
     BoundCharacter = NewCharacter;
     if (!BoundCharacter) return;
 
-    // 重新绑定武器
-    if (ULSWeaponComponent* NewWeaponComp = BoundCharacter->GetWeaponComponent())
+    // 重新绑定武器组件与双武器槽位
+    CachedWeaponComp = BoundCharacter->GetWeaponComponent();
+    if (CachedWeaponComp)
     {
-        BindToWeapon(NewWeaponComp->GetCurrentWeapon());
+        CachedWeaponComp->OnWeaponChanged.AddDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
+        BindToWeapon(CachedWeaponComp->GetCurrentWeapon());
+        RefreshWeaponSlots();
     }
 
     // 2. 直连绑定新角色的资源组件，并立即主动推流初始值！
@@ -871,6 +1038,7 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
         BoundHealthComp->OnHealthChanged.AddDynamic(this, &ULSHUDWidget::HandleHealthChanged);
         BoundHealthComp->OnLowHealth.AddDynamic(this, &ULSHUDWidget::HandleLowHealth);
 
+        UpdatePlayerHealthBarDisplay(BoundHealthComp->GetCurrentHealth(), BoundHealthComp->GetMaxHealth());
         OnHealthUpdated(BoundHealthComp->GetCurrentHealth(), BoundHealthComp->GetMaxHealth());
         OnLowHealthWarning(BoundHealthComp->GetHealthPercent() <= 0.2f);
     }
@@ -901,6 +1069,7 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
 
 void ULSHUDWidget::HandleHealthChanged(float CurrentHealth, float MaxHealth, bool bIsDamage)
 {
+    UpdatePlayerHealthBarDisplay(CurrentHealth, MaxHealth);
     OnHealthUpdated(CurrentHealth, MaxHealth);
     if (MaxHealth > 0.0f && (CurrentHealth / MaxHealth) > 0.2f)
     {
@@ -933,7 +1102,31 @@ void ULSHUDWidget::HandleEnergyChanged(float CurrentEnergy, float MaxEnergy)
 
 void ULSHUDWidget::HandleGlobalRaidWiped()
 {
-    OnRaidWipedTriggered();
+	NotifyRaidWiped();
+}
+
+void ULSHUDWidget::NotifyRaidWiped()
+{
+	if (bHasNotifiedRaidWiped)
+	{
+		return;
+	}
+	bHasNotifiedRaidWiped = true;
+	HideExtractionProgress();
+	SetPauseMenuVisible(false);
+	if (ExtractionSuccessOverlay)
+	{
+		ExtractionSuccessOverlay->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (!RaidWipeOverlay && bEnableEndGameAndPauseMenus)
+	{
+		SetupMenuOverlays();
+	}
+	if (RaidWipeOverlay)
+	{
+		RaidWipeOverlay->SetVisibility(ESlateVisibility::Visible);
+	}
+	OnRaidWipedTriggered();
 }
 
 void ULSHUDWidget::SpawnFloatingDamagePop(const FLSDamageContext& DamageContext)
@@ -1148,5 +1341,830 @@ void ULSHUDWidget::RecycleDamagePopEntry(const FLSHUDDamagePopEntry& Entry)
 		Entry.TextWidget->SetVisibility(ESlateVisibility::Collapsed);
 		Entry.TextWidget->SetRenderOpacity(0.0f);
 		DamagePopWidgetPool.Add(Entry.TextWidget);
+	}
+}
+
+FReply ULSHUDWidget::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
+{
+	if (bIsPauseMenuVisible && !InKeyEvent.IsRepeat()
+		&& (InKeyEvent.GetKey() == EKeys::Escape || InKeyEvent.GetKey() == EKeys::P))
+	{
+		if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
+		{
+			PC->TogglePauseMenu();
+		}
+		return FReply::Handled();
+	}
+
+	return Super::NativeOnPreviewKeyDown(InGeometry, InKeyEvent);
+}
+
+void ULSHUDWidget::SetupCombatHUD()
+{
+	if (!bEnableProceduralCombatHUD)
+	{
+		return;
+	}
+
+	// 自动折叠 WBP_LSUHD 中旧版零散控件，防止与统一样式的底部血条和右下角双武器栏重叠
+	if (Bar_Health)
+	{
+		Bar_Health->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (Txt_Ammo)
+	{
+		Txt_Ammo->SetVisibility(ESlateVisibility::Collapsed);
+	}
+
+	// 默认为步枪槽位预填项目枪械轮廓图标（仅当未在蓝图手动覆盖时）
+	if (!WeaponTypeIcons.Contains(LSTags::TAG_Weapon_Type_Rifle))
+	{
+		if (UTexture2D* RifleTex = LoadObject<UTexture2D>(nullptr, TEXT("/Game/UI/T_Icon_Gun_Rifle_Template.T_Icon_Gun_Rifle_Template")))
+		{
+			WeaponTypeIcons.Add(LSTags::TAG_Weapon_Type_Rifle, RifleTex);
+		}
+	}
+
+	UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(GetRootWidget());
+	if (!RootCanvas)
+	{
+		return;
+	}
+
+	// 1. 底部居中玩家生命条（数值 + 进度条 + 低血量红闪）
+	if (!PlayerHealthContainer)
+	{
+		PlayerHealthContainer = NewObject<UBorder>(this, FName("Auto_Health_Container"));
+		if (PlayerHealthContainer)
+		{
+			PlayerHealthContainer->SetBrush(FSlateColorBrush(FLinearColor::White));
+			PlayerHealthContainer->SetBrushColor(FLinearColor(0.04f, 0.06f, 0.09f, 0.80f));
+			PlayerHealthContainer->SetPadding(FMargin(14.0f, 8.0f));
+			PlayerHealthContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+			UVerticalBox* VBox = NewObject<UVerticalBox>(this);
+			if (VBox)
+			{
+				UHorizontalBox* HeaderRow = NewObject<UHorizontalBox>(this);
+				if (HeaderRow)
+				{
+					UTextBlock* LabelText = NewObject<UTextBlock>(this);
+					if (LabelText)
+					{
+						LabelText->SetText(FText::FromString(TEXT("HP · 生命值")));
+						LabelText->SetColorAndOpacity(FSlateColor(FLinearColor(0.76f, 0.84f, 0.92f, 0.95f)));
+						FSlateFontInfo FontInfo = LabelText->GetFont();
+						FontInfo.Size = 12;
+						LabelText->SetFont(FontInfo);
+						if (UHorizontalBoxSlot* SlotL = HeaderRow->AddChildToHorizontalBox(LabelText))
+						{
+							SlotL->SetVerticalAlignment(VAlign_Center);
+						}
+					}
+
+					USpacer* MidSpacer = NewObject<USpacer>(this);
+					if (MidSpacer)
+					{
+						if (UHorizontalBoxSlot* SlotS = HeaderRow->AddChildToHorizontalBox(MidSpacer))
+						{
+							SlotS->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+						}
+					}
+
+					PlayerHealthValueText = NewObject<UTextBlock>(this, FName("Auto_Health_ValueText"));
+					if (PlayerHealthValueText)
+					{
+						PlayerHealthValueText->SetText(FText::FromString(TEXT("1000 / 1000")));
+						PlayerHealthValueText->SetColorAndOpacity(FSlateColor(FLinearColor(0.96f, 0.98f, 1.0f, 1.0f)));
+						PlayerHealthValueText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+						PlayerHealthValueText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+						FSlateFontInfo FontInfo = PlayerHealthValueText->GetFont();
+						FontInfo.Size = 14;
+						PlayerHealthValueText->SetFont(FontInfo);
+						if (UHorizontalBoxSlot* SlotR = HeaderRow->AddChildToHorizontalBox(PlayerHealthValueText))
+						{
+							SlotR->SetVerticalAlignment(VAlign_Center);
+						}
+					}
+
+					if (UVerticalBoxSlot* HeaderSlot = VBox->AddChildToVerticalBox(HeaderRow))
+					{
+						HeaderSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 5.0f));
+					}
+				}
+
+				USizeBox* BarSizeBox = NewObject<USizeBox>(this);
+				if (BarSizeBox)
+				{
+					BarSizeBox->SetWidthOverride(360.0f);
+					BarSizeBox->SetHeightOverride(11.0f);
+
+					UBorder* BarFrame = NewObject<UBorder>(this);
+					if (BarFrame)
+					{
+						BarFrame->SetBrush(FSlateColorBrush(FLinearColor::White));
+						BarFrame->SetBrushColor(FLinearColor(0.02f, 0.02f, 0.03f, 0.95f));
+						BarFrame->SetPadding(FMargin(1.0f));
+
+						PlayerHealthBar = NewObject<UProgressBar>(this, FName("Auto_Player_HealthBar"));
+						if (PlayerHealthBar)
+						{
+							FProgressBarStyle BarStyle = FProgressBarStyle::GetDefault();
+							BarStyle.SetBackgroundImage(FSlateColorBrush(FLinearColor(0.10f, 0.12f, 0.16f, 0.92f)));
+							BarStyle.SetFillImage(FSlateColorBrush(FLinearColor::White));
+							BarStyle.EnableFillAnimation = false;
+							PlayerHealthBar->SetWidgetStyle(BarStyle);
+							PlayerHealthBar->SetPercent(1.0f);
+							PlayerHealthBar->SetFillColorAndOpacity(HealthBarNormalColor);
+							BarFrame->SetContent(PlayerHealthBar);
+						}
+						BarSizeBox->SetContent(BarFrame);
+					}
+					VBox->AddChildToVerticalBox(BarSizeBox);
+				}
+
+				PlayerHealthContainer->SetContent(VBox);
+			}
+
+			if (UCanvasPanelSlot* PanelSlot = RootCanvas->AddChildToCanvas(PlayerHealthContainer))
+			{
+				PanelSlot->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+				PanelSlot->SetAlignment(FVector2D(0.5f, 1.0f));
+				PanelSlot->SetPosition(FVector2D(0.0f, -26.0f));
+				PanelSlot->SetAutoSize(true);
+				PanelSlot->SetZOrder(8);
+			}
+		}
+	}
+
+	// 2. 右下角双武器槽位栏（1 号位冰枪 + 2 号位火榴弹 + 元素色标 + 弹药）
+	if (!WeaponRackContainer)
+	{
+		WeaponRackContainer = NewObject<UVerticalBox>(this, FName("Auto_Weapon_Rack"));
+		if (WeaponRackContainer)
+		{
+			WeaponRackContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+			for (int32 SlotIdx = 0; SlotIdx < 2; ++SlotIdx)
+			{
+				FLSHUDWeaponSlotWidgets& Card = WeaponSlotCards[SlotIdx];
+
+				USizeBox* CardSize = NewObject<USizeBox>(this);
+				CardSize->SetMinDesiredWidth(310.0f);
+
+				Card.CardBorder = NewObject<UBorder>(this);
+				Card.CardBorder->SetBrush(FSlateColorBrush(FLinearColor::White));
+				Card.CardBorder->SetBrushColor(FLinearColor(0.04f, 0.06f, 0.09f, 0.78f));
+				Card.CardBorder->SetPadding(FMargin(0.0f, 6.0f, 12.0f, 6.0f));
+
+				UHorizontalBox* Row = NewObject<UHorizontalBox>(this);
+
+				// 左侧元素高亮竖条
+				USizeBox* StripSize = NewObject<USizeBox>(this);
+				StripSize->SetWidthOverride(4.0f);
+				StripSize->SetHeightOverride(42.0f);
+				Card.AccentStrip = NewObject<UBorder>(this);
+				Card.AccentStrip->SetBrush(FSlateColorBrush(FLinearColor::White));
+				Card.AccentStrip->SetBrushColor(FLinearColor(0.4f, 0.85f, 1.0f, 1.0f));
+				StripSize->SetContent(Card.AccentStrip);
+				if (UHorizontalBoxSlot* SSlot = Row->AddChildToHorizontalBox(StripSize))
+				{
+					SSlot->SetPadding(FMargin(0.0f, 0.0f, 8.0f, 0.0f));
+					SSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				// 键位序号 [1] / [2]
+				Card.SlotIndexText = NewObject<UTextBlock>(this);
+				Card.SlotIndexText->SetText(FText::FromString(FString::Printf(TEXT("%d"), SlotIdx + 1)));
+				Card.SlotIndexText->SetColorAndOpacity(FSlateColor(FLinearColor(0.85f, 0.90f, 0.96f, 0.95f)));
+				FSlateFontInfo KeyFont = Card.SlotIndexText->GetFont();
+				KeyFont.Size = 15;
+				Card.SlotIndexText->SetFont(KeyFont);
+				if (UHorizontalBoxSlot* KSlot = Row->AddChildToHorizontalBox(Card.SlotIndexText))
+				{
+					KSlot->SetPadding(FMargin(2.0f, 0.0f, 10.0f, 0.0f));
+					KSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				// 武器轮廓图标或紧凑类型徽章容器
+				USizeBox* IconBox = NewObject<USizeBox>(this);
+				IconBox->SetWidthOverride(56.0f);
+				IconBox->SetHeightOverride(28.0f);
+				UOverlay* IconOverlay = NewObject<UOverlay>(this);
+
+				Card.WeaponIconImage = NewObject<UImage>(this);
+				Card.WeaponIconImage->SetDesiredSizeOverride(FVector2D(56.0f, 28.0f));
+				Card.WeaponIconImage->SetVisibility(ESlateVisibility::Collapsed);
+				if (UOverlaySlot* OSlot = IconOverlay->AddChildToOverlay(Card.WeaponIconImage))
+				{
+					OSlot->SetHorizontalAlignment(HAlign_Center);
+					OSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				Card.FallbackEmblemBorder = NewObject<UBorder>(this);
+				Card.FallbackEmblemBorder->SetBrush(FSlateColorBrush(FLinearColor::White));
+				Card.FallbackEmblemBorder->SetBrushColor(FLinearColor(0.14f, 0.16f, 0.22f, 0.92f));
+				Card.FallbackEmblemBorder->SetPadding(FMargin(6.0f, 2.0f));
+				Card.FallbackEmblemBorder->SetHorizontalAlignment(HAlign_Center);
+				Card.FallbackEmblemBorder->SetVerticalAlignment(VAlign_Center);
+				Card.FallbackEmblemText = NewObject<UTextBlock>(this);
+				Card.FallbackEmblemText->SetText(FText::FromString(TEXT("武器")));
+				Card.FallbackEmblemText->SetColorAndOpacity(FSlateColor(FLinearColor::White));
+				FSlateFontInfo EmblemFont = Card.FallbackEmblemText->GetFont();
+				EmblemFont.Size = 11;
+				Card.FallbackEmblemText->SetFont(EmblemFont);
+				Card.FallbackEmblemBorder->SetContent(Card.FallbackEmblemText);
+				if (UOverlaySlot* FSlot = IconOverlay->AddChildToOverlay(Card.FallbackEmblemBorder))
+				{
+					FSlot->SetHorizontalAlignment(HAlign_Center);
+					FSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				IconBox->SetContent(IconOverlay);
+				if (UHorizontalBoxSlot* ISlot = Row->AddChildToHorizontalBox(IconBox))
+				{
+					ISlot->SetPadding(FMargin(0.0f, 0.0f, 10.0f, 0.0f));
+					ISlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				// 中间列：武器名称 + 元素角标
+				UVerticalBox* InfoCol = NewObject<UVerticalBox>(this);
+
+				Card.WeaponNameText = NewObject<UTextBlock>(this);
+				Card.WeaponNameText->SetText(FText::FromString(TEXT("未装备")));
+				Card.WeaponNameText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.97f, 1.0f, 1.0f)));
+				FSlateFontInfo NameFont = Card.WeaponNameText->GetFont();
+				NameFont.Size = 13;
+				Card.WeaponNameText->SetFont(NameFont);
+				if (UVerticalBoxSlot* NSlot = InfoCol->AddChildToVerticalBox(Card.WeaponNameText))
+				{
+					NSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 3.0f));
+				}
+
+				UHorizontalBox* BadgeRow = NewObject<UHorizontalBox>(this);
+				Card.ElementBadgeBorder = NewObject<UBorder>(this);
+				Card.ElementBadgeBorder->SetBrush(FSlateColorBrush(FLinearColor::White));
+				Card.ElementBadgeBorder->SetBrushColor(FLinearColor(0.10f, 0.14f, 0.20f, 0.92f));
+				Card.ElementBadgeBorder->SetPadding(FMargin(6.0f, 1.0f));
+
+				UHorizontalBox* BadgeContent = NewObject<UHorizontalBox>(this);
+				Card.ElementBadgeIcon = NewObject<UImage>(this);
+				Card.ElementBadgeIcon->SetDesiredSizeOverride(FVector2D(14.0f, 14.0f));
+				Card.ElementBadgeIcon->SetVisibility(ESlateVisibility::Collapsed);
+				BadgeContent->AddChildToHorizontalBox(Card.ElementBadgeIcon);
+
+				Card.ElementBadgeText = NewObject<UTextBlock>(this);
+				Card.ElementBadgeText->SetText(FText::FromString(TEXT("物理")));
+				Card.ElementBadgeText->SetColorAndOpacity(FSlateColor(FLinearColor::White));
+				FSlateFontInfo ElemFont = Card.ElementBadgeText->GetFont();
+				ElemFont.Size = 11;
+				Card.ElementBadgeText->SetFont(ElemFont);
+				BadgeContent->AddChildToHorizontalBox(Card.ElementBadgeText);
+
+				Card.ElementBadgeBorder->SetContent(BadgeContent);
+				BadgeRow->AddChildToHorizontalBox(Card.ElementBadgeBorder);
+				InfoCol->AddChildToVerticalBox(BadgeRow);
+
+				if (UHorizontalBoxSlot* InfoSlot = Row->AddChildToHorizontalBox(InfoCol))
+				{
+					InfoSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+					InfoSlot->SetVerticalAlignment(VAlign_Center);
+					InfoSlot->SetPadding(FMargin(0.0f, 0.0f, 10.0f, 0.0f));
+				}
+
+				// 右侧弹药显示 (当前弹匣 / 备弹)
+				Card.AmmoText = NewObject<UTextBlock>(this);
+				Card.AmmoText->SetText(FText::FromString(TEXT("-- / --")));
+				Card.AmmoText->SetJustification(ETextJustify::Right);
+				Card.AmmoText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.99f, 1.0f, 1.0f)));
+				Card.AmmoText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+				Card.AmmoText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+				FSlateFontInfo AmmoFont = Card.AmmoText->GetFont();
+				AmmoFont.Size = 17;
+				Card.AmmoText->SetFont(AmmoFont);
+				if (UHorizontalBoxSlot* ASlot = Row->AddChildToHorizontalBox(Card.AmmoText))
+				{
+					ASlot->SetVerticalAlignment(VAlign_Center);
+					ASlot->SetHorizontalAlignment(HAlign_Right);
+				}
+
+				Card.CardBorder->SetContent(Row);
+				CardSize->SetContent(Card.CardBorder);
+
+				if (UVerticalBoxSlot* CardVSlot = WeaponRackContainer->AddChildToVerticalBox(CardSize))
+				{
+					CardVSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 6.0f));
+				}
+			}
+
+			// 底部快捷键提示行
+			UTextBlock* HintText = NewObject<UTextBlock>(this);
+			HintText->SetText(FText::FromString(TEXT("[1 / 2] 切枪   ·   [R] 换弹   ·   [F] 交互   ·   [Esc] 菜单")));
+			HintText->SetJustification(ETextJustify::Right);
+			HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.70f, 0.78f, 0.88f, 0.80f)));
+			FSlateFontInfo HintFont = HintText->GetFont();
+			HintFont.Size = 11;
+			HintText->SetFont(HintFont);
+			if (UVerticalBoxSlot* HSlot = WeaponRackContainer->AddChildToVerticalBox(HintText))
+			{
+				HSlot->SetHorizontalAlignment(HAlign_Right);
+			}
+
+			if (UCanvasPanelSlot* RackSlot = RootCanvas->AddChildToCanvas(WeaponRackContainer))
+			{
+				RackSlot->SetAnchors(FAnchors(1.0f, 1.0f, 1.0f, 1.0f));
+				RackSlot->SetAlignment(FVector2D(1.0f, 1.0f));
+				RackSlot->SetPosition(FVector2D(-26.0f, -26.0f));
+				RackSlot->SetAutoSize(true);
+				RackSlot->SetZOrder(8);
+			}
+		}
+	}
+
+	UpdatePlayerHealthBarDisplay(CachedPlayerHealth, CachedPlayerMaxHealth);
+	UpdateWeaponSlotsDisplay();
+}
+
+void ULSHUDWidget::UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHealth)
+{
+	CachedPlayerHealth = CurrentHealth;
+	CachedPlayerMaxHealth = MaxHealth;
+
+	if (!bEnableProceduralCombatHUD)
+	{
+		return;
+	}
+
+	const float SafeMax = FMath::Max(1.0f, MaxHealth);
+	const float Ratio = FMath::Clamp(CurrentHealth / SafeMax, 0.0f, 1.0f);
+	const bool bIsLow = (Ratio <= 0.2f);
+
+	if (PlayerHealthBar)
+	{
+		PlayerHealthBar->SetPercent(Ratio);
+		PlayerHealthBar->SetFillColorAndOpacity(bIsLow ? HealthBarLowColor : HealthBarNormalColor);
+	}
+	if (PlayerHealthValueText)
+	{
+		PlayerHealthValueText->SetText(FText::FromString(FString::Printf(TEXT("%.0f / %.0f"),
+			FMath::Max(0.0f, CurrentHealth), SafeMax)));
+		PlayerHealthValueText->SetColorAndOpacity(FSlateColor(bIsLow
+			? FLinearColor(1.0f, 0.35f, 0.35f, 1.0f)
+			: FLinearColor(0.96f, 0.98f, 1.0f, 1.0f)));
+	}
+}
+
+void ULSHUDWidget::UnbindWeaponSlotListeners()
+{
+	for (int32 i = 0; i < 2; ++i)
+	{
+		if (ALSWeaponBase* Weapon = BoundSlotWeapons[i].Get())
+		{
+			Weapon->OnAmmoChanged.RemoveDynamic(this, &ULSHUDWidget::HandleSlotWeaponAmmoChanged);
+			Weapon->OnReloadStart.RemoveDynamic(this, &ULSHUDWidget::HandleSlotWeaponReloadStateChanged);
+			Weapon->OnReloadEnd.RemoveDynamic(this, &ULSHUDWidget::HandleSlotWeaponReloadStateChanged);
+		}
+		BoundSlotWeapons[i].Reset();
+	}
+}
+
+void ULSHUDWidget::RefreshWeaponSlots()
+{
+	UnbindWeaponSlotListeners();
+
+	if (CachedWeaponComp)
+	{
+		ALSWeaponBase* SlotTargets[2] = { CachedWeaponComp->GetPrimaryWeapon(), CachedWeaponComp->GetSecondaryWeapon() };
+		for (int32 i = 0; i < 2; ++i)
+		{
+			if (ALSWeaponBase* Weapon = SlotTargets[i])
+			{
+				BoundSlotWeapons[i] = Weapon;
+				Weapon->OnAmmoChanged.AddDynamic(this, &ULSHUDWidget::HandleSlotWeaponAmmoChanged);
+				Weapon->OnReloadStart.AddDynamic(this, &ULSHUDWidget::HandleSlotWeaponReloadStateChanged);
+				Weapon->OnReloadEnd.AddDynamic(this, &ULSHUDWidget::HandleSlotWeaponReloadStateChanged);
+			}
+		}
+	}
+
+	UpdateWeaponSlotsDisplay();
+}
+
+void ULSHUDWidget::HandleSlotWeaponAmmoChanged(int32 CurrentAmmo, int32 MagazineSize, int32 ReserveAmmo)
+{
+	UpdateWeaponSlotsDisplay();
+}
+
+void ULSHUDWidget::HandleSlotWeaponReloadStateChanged()
+{
+	UpdateWeaponSlotsDisplay();
+}
+
+void ULSHUDWidget::UpdateWeaponSlotsDisplay()
+{
+	if (!bEnableProceduralCombatHUD)
+	{
+		return;
+	}
+
+	ALSWeaponBase* ActiveWeapon = CachedWeaponComp ? CachedWeaponComp->GetCurrentWeapon() : CurrentBoundWeapon.Get();
+
+	for (int32 i = 0; i < 2; ++i)
+	{
+		FLSHUDWeaponSlotWidgets& Card = WeaponSlotCards[i];
+		ALSWeaponBase* Weapon = BoundSlotWeapons[i].Get();
+		if (!Weapon && CachedWeaponComp)
+		{
+			Weapon = (i == 0) ? CachedWeaponComp->GetPrimaryWeapon() : CachedWeaponComp->GetSecondaryWeapon();
+		}
+
+		if (!Card.CardBorder)
+		{
+			continue;
+		}
+
+		if (!Weapon)
+		{
+			Card.CardBorder->SetRenderOpacity(0.45f);
+			if (Card.WeaponNameText) Card.WeaponNameText->SetText(FText::FromString(TEXT("空槽位")));
+			if (Card.AmmoText) Card.AmmoText->SetText(FText::FromString(TEXT("-- / --")));
+			if (Card.WeaponIconImage) Card.WeaponIconImage->SetVisibility(ESlateVisibility::Collapsed);
+			if (Card.FallbackEmblemBorder) Card.FallbackEmblemBorder->SetVisibility(ESlateVisibility::Collapsed);
+			if (Card.ElementBadgeBorder) Card.ElementBadgeBorder->SetVisibility(ESlateVisibility::Collapsed);
+			continue;
+		}
+
+		const bool bIsActive = (Weapon == ActiveWeapon);
+		const FGameplayTag ElemTag = Weapon->GetElementTag();
+		const FLSElementAuraBadgeStyle* ElemStyle = ElemTag.IsValid() ? WeaponElementStyles.Find(ElemTag) : nullptr;
+		const FLinearColor ElemTint = ElemStyle ? ElemStyle->TintColor : FLinearColor(0.82f, 0.88f, 0.95f, 1.0f);
+		const FLinearColor ElemBg = ElemStyle ? ElemStyle->BackgroundColor : FLinearColor(0.12f, 0.14f, 0.18f, 0.95f);
+
+		Card.CardBorder->SetRenderOpacity(bIsActive ? 1.0f : 0.62f);
+		Card.CardBorder->SetBrushColor(bIsActive
+			? FLinearColor(0.06f, 0.09f, 0.14f, 0.90f)
+			: FLinearColor(0.03f, 0.04f, 0.06f, 0.68f));
+
+		if (Card.AccentStrip)
+		{
+			Card.AccentStrip->SetBrushColor(bIsActive ? ElemTint : FLinearColor(ElemTint.R * 0.45f, ElemTint.G * 0.45f, ElemTint.B * 0.45f, 0.7f));
+		}
+
+		if (Card.SlotIndexText)
+		{
+			Card.SlotIndexText->SetColorAndOpacity(FSlateColor(bIsActive ? ElemTint : FLinearColor(0.65f, 0.70f, 0.78f, 0.85f)));
+		}
+
+		if (Card.WeaponNameText)
+		{
+			const FText& DisplayName = Weapon->GetWeaponDisplayName();
+			Card.WeaponNameText->SetText(DisplayName.IsEmpty() ? FText::FromString(Weapon->GetName()) : DisplayName);
+			Card.WeaponNameText->SetColorAndOpacity(FSlateColor(bIsActive
+				? FLinearColor(0.98f, 0.99f, 1.0f, 1.0f)
+				: FLinearColor(0.75f, 0.80f, 0.88f, 0.90f)));
+		}
+
+		// 武器图标：优先武器自身贴图 -> WeaponTypeIcons 配置贴图 -> 类型代号徽章
+		UTexture2D* IconTex = Weapon->GetWeaponIcon();
+		const FGameplayTag TypeTag = Weapon->GetWeaponTypeTag();
+		if (!IconTex && TypeTag.IsValid())
+		{
+			if (const TObjectPtr<UTexture2D>* FoundTex = WeaponTypeIcons.Find(TypeTag))
+			{
+				IconTex = FoundTex->Get();
+			}
+		}
+
+		if (IconTex && Card.WeaponIconImage)
+		{
+			Card.WeaponIconImage->SetBrushFromTexture(IconTex, false);
+			Card.WeaponIconImage->SetColorAndOpacity(bIsActive
+				? FLinearColor::LerpUsingHSV(FLinearColor::White, ElemTint, 0.35f)
+				: FLinearColor(0.75f, 0.80f, 0.86f, 0.85f));
+			Card.WeaponIconImage->SetVisibility(ESlateVisibility::HitTestInvisible);
+			if (Card.FallbackEmblemBorder) Card.FallbackEmblemBorder->SetVisibility(ESlateVisibility::Collapsed);
+		}
+		else
+		{
+			if (Card.WeaponIconImage) Card.WeaponIconImage->SetVisibility(ESlateVisibility::Collapsed);
+			if (Card.FallbackEmblemBorder && Card.FallbackEmblemText)
+			{
+				FText EmblemLabel = FText::FromString(TEXT("武装"));
+				if (const FText* FoundFallback = WeaponTypeFallbackLabels.Find(TypeTag))
+				{
+					EmblemLabel = *FoundFallback;
+				}
+				Card.FallbackEmblemText->SetText(EmblemLabel);
+				Card.FallbackEmblemText->SetColorAndOpacity(FSlateColor(ElemTint));
+				Card.FallbackEmblemBorder->SetBrushColor(ElemBg);
+				Card.FallbackEmblemBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
+			}
+		}
+
+		// 元素色标显示
+		if (Card.ElementBadgeBorder)
+		{
+			if (ElemTag.IsValid())
+			{
+				Card.ElementBadgeBorder->SetBrushColor(ElemBg);
+				Card.ElementBadgeBorder->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+				if (ElemStyle && ElemStyle->IconTexture && Card.ElementBadgeIcon && Card.ElementBadgeText)
+				{
+					Card.ElementBadgeIcon->SetBrushFromTexture(ElemStyle->IconTexture, false);
+					Card.ElementBadgeIcon->SetColorAndOpacity(ElemTint);
+					Card.ElementBadgeIcon->SetVisibility(ESlateVisibility::HitTestInvisible);
+					Card.ElementBadgeText->SetVisibility(ESlateVisibility::Collapsed);
+				}
+				else if (Card.ElementBadgeText)
+				{
+					if (Card.ElementBadgeIcon) Card.ElementBadgeIcon->SetVisibility(ESlateVisibility::Collapsed);
+					FText ElemLabel = ElemStyle ? ElemStyle->DisplayLabel : FText::GetEmpty();
+					if (ElemLabel.IsEmpty())
+					{
+						FString ShortElem;
+						ElemTag.ToString().Split(TEXT("."), nullptr, &ShortElem, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+						ElemLabel = FText::FromString(ShortElem);
+					}
+					Card.ElementBadgeText->SetText(ElemLabel);
+					Card.ElementBadgeText->SetColorAndOpacity(FSlateColor(ElemTint));
+					Card.ElementBadgeText->SetVisibility(ESlateVisibility::HitTestInvisible);
+				}
+			}
+			else
+			{
+				Card.ElementBadgeBorder->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		}
+
+		// 弹药显示（换弹中 / 空弹告警 / 无限备弹）
+		if (Card.AmmoText)
+		{
+			if (Weapon->IsReloading())
+			{
+				Card.AmmoText->SetText(FText::FromString(TEXT("换弹中...")));
+				Card.AmmoText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.82f, 0.25f, 1.0f)));
+			}
+			else
+			{
+				const int32 Cur = Weapon->GetCurrentAmmo();
+				const FString AmmoStr = Weapon->IsInfiniteAmmo()
+					? FString::Printf(TEXT("%d / ∞"), Cur)
+					: FString::Printf(TEXT("%d / %d"), Cur, Weapon->GetCurrentReserveAmmo());
+				Card.AmmoText->SetText(FText::FromString(AmmoStr));
+
+				const bool bEmpty = (Cur <= 0);
+				Card.AmmoText->SetColorAndOpacity(FSlateColor(bEmpty
+					? FLinearColor(1.0f, 0.35f, 0.30f, 1.0f)
+					: (bIsActive ? FLinearColor(0.98f, 0.99f, 1.0f, 1.0f) : FLinearColor(0.75f, 0.80f, 0.88f, 0.90f))));
+			}
+		}
+	}
+}
+
+UButton* ULSHUDWidget::CreateStyledMenuButton(const FName& ButtonName, const FText& ButtonLabel, const FLinearColor& ButtonColor)
+{
+	UButton* Btn = NewObject<UButton>(this, ButtonName);
+	if (!Btn)
+	{
+		return nullptr;
+	}
+
+	auto TintPreserveAlpha = [](const FLinearColor& Base, float Scale) -> FLinearColor
+	{
+		return FLinearColor(
+			FMath::Clamp(Base.R * Scale, 0.0f, 1.0f),
+			FMath::Clamp(Base.G * Scale, 0.0f, 1.0f),
+			FMath::Clamp(Base.B * Scale, 0.0f, 1.0f),
+			Base.A);
+	};
+
+	FButtonStyle BtnStyle;
+	BtnStyle.SetNormal(FSlateColorBrush(ButtonColor));
+	BtnStyle.SetHovered(FSlateColorBrush(TintPreserveAlpha(ButtonColor, 1.28f)));
+	BtnStyle.SetPressed(FSlateColorBrush(TintPreserveAlpha(ButtonColor, 0.78f)));
+	BtnStyle.SetNormalPadding(FMargin(24.0f, 10.0f));
+	BtnStyle.SetPressedPadding(FMargin(24.0f, 11.0f, 24.0f, 9.0f));
+	Btn->SetStyle(BtnStyle);
+
+	UTextBlock* BtnText = NewObject<UTextBlock>(this);
+	if (BtnText)
+	{
+		BtnText->SetText(ButtonLabel);
+		BtnText->SetJustification(ETextJustify::Center);
+		BtnText->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.99f, 1.0f, 1.0f)));
+		BtnText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+		BtnText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.8f));
+		FSlateFontInfo FontInfo = BtnText->GetFont();
+		FontInfo.Size = 16;
+		BtnText->SetFont(FontInfo);
+		Btn->SetContent(BtnText);
+	}
+
+	RegisteredMenuButtons.Add(Btn);
+	return Btn;
+}
+
+UBorder* ULSHUDWidget::BuildModalMenuOverlay(
+	const FName& OverlayName,
+	const FText& TitleText,
+	const FLinearColor& TitleColor,
+	const FText& DefaultSubtitle,
+	TObjectPtr<UTextBlock>& OutSubtitleText,
+	const TArray<TPair<FText, FLinearColor>>& ButtonSpecs,
+	TArray<UButton*>& OutButtons)
+{
+	UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(GetRootWidget());
+	if (!RootCanvas)
+	{
+		return nullptr;
+	}
+
+	UBorder* Backdrop = NewObject<UBorder>(this, OverlayName);
+	if (!Backdrop)
+	{
+		return nullptr;
+	}
+
+	Backdrop->SetBrush(FSlateColorBrush(FLinearColor::White));
+	Backdrop->SetBrushColor(FLinearColor(0.02f, 0.03f, 0.05f, 0.74f));
+	Backdrop->SetHorizontalAlignment(HAlign_Center);
+	Backdrop->SetVerticalAlignment(VAlign_Center);
+	Backdrop->SetVisibility(ESlateVisibility::Collapsed);
+
+	UBorder* Card = NewObject<UBorder>(this);
+	Card->SetBrush(FSlateColorBrush(FLinearColor::White));
+	Card->SetBrushColor(FLinearColor(0.06f, 0.08f, 0.12f, 0.95f));
+	Card->SetPadding(FMargin(44.0f, 34.0f));
+
+	UVerticalBox* VBox = NewObject<UVerticalBox>(this);
+
+	UTextBlock* TitleBlock = NewObject<UTextBlock>(this);
+	TitleBlock->SetText(TitleText);
+	TitleBlock->SetJustification(ETextJustify::Center);
+	TitleBlock->SetColorAndOpacity(FSlateColor(TitleColor));
+	TitleBlock->SetShadowOffset(FVector2D(2.0f, 2.0f));
+	TitleBlock->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+	FSlateFontInfo TitleFont = TitleBlock->GetFont();
+	TitleFont.Size = 28;
+	TitleBlock->SetFont(TitleFont);
+	if (UVerticalBoxSlot* TSlot = VBox->AddChildToVerticalBox(TitleBlock))
+	{
+		TSlot->SetHorizontalAlignment(HAlign_Center);
+		TSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
+	}
+
+	OutSubtitleText = NewObject<UTextBlock>(this);
+	OutSubtitleText->SetText(DefaultSubtitle);
+	OutSubtitleText->SetJustification(ETextJustify::Center);
+	OutSubtitleText->SetColorAndOpacity(FSlateColor(FLinearColor(0.84f, 0.89f, 0.95f, 0.95f)));
+	FSlateFontInfo SubFont = OutSubtitleText->GetFont();
+	SubFont.Size = 15;
+	OutSubtitleText->SetFont(SubFont);
+	if (UVerticalBoxSlot* SSlot = VBox->AddChildToVerticalBox(OutSubtitleText))
+	{
+		SSlot->SetHorizontalAlignment(HAlign_Center);
+		SSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 26.0f));
+	}
+
+	UHorizontalBox* BtnRow = NewObject<UHorizontalBox>(this);
+	OutButtons.Reset();
+	for (int32 i = 0; i < ButtonSpecs.Num(); ++i)
+	{
+		const FName BtnName(*FString::Printf(TEXT("%s_Btn_%d"), *OverlayName.ToString(), i));
+		if (UButton* Btn = CreateStyledMenuButton(BtnName, ButtonSpecs[i].Key, ButtonSpecs[i].Value))
+		{
+			OutButtons.Add(Btn);
+			if (UHorizontalBoxSlot* BSlot = BtnRow->AddChildToHorizontalBox(Btn))
+			{
+				const float RightPad = (i + 1 < ButtonSpecs.Num()) ? 16.0f : 0.0f;
+				BSlot->SetPadding(FMargin(0.0f, 0.0f, RightPad, 0.0f));
+			}
+		}
+	}
+
+	if (UVerticalBoxSlot* RowSlot = VBox->AddChildToVerticalBox(BtnRow))
+	{
+		RowSlot->SetHorizontalAlignment(HAlign_Center);
+	}
+
+	Card->SetContent(VBox);
+	Backdrop->SetContent(Card);
+
+	if (UCanvasPanelSlot* FullSlot = RootCanvas->AddChildToCanvas(Backdrop))
+	{
+		FullSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+		FullSlot->SetOffsets(FMargin(0.0f));
+		FullSlot->SetZOrder(50);
+	}
+
+	return Backdrop;
+}
+
+void ULSHUDWidget::SetupMenuOverlays()
+{
+	if (!bEnableEndGameAndPauseMenus)
+	{
+		return;
+	}
+
+	const FLinearColor PrimaryBlue(0.14f, 0.45f, 0.72f, 0.95f);
+	const FLinearColor ActionTeal(0.14f, 0.62f, 0.48f, 0.95f);
+	const FLinearColor DangerGray(0.28f, 0.22f, 0.24f, 0.95f);
+
+	if (!ExtractionSuccessOverlay)
+	{
+		TArray<TPair<FText, FLinearColor>> Specs = {
+			{ FText::FromString(TEXT("再来一局")), ActionTeal },
+			{ FText::FromString(TEXT("退出游戏")), DangerGray }
+		};
+		TArray<UButton*> Buttons;
+		ExtractionSuccessOverlay = BuildModalMenuOverlay(
+			FName("Auto_Overlay_ExtractionSuccess"),
+			FText::FromString(TEXT("撤离成功 · EXTRACTION COMPLETE")),
+			FLinearColor(0.35f, 1.0f, 0.65f, 1.0f),
+			FText::FromString(TEXT("已成功携带战利品返回基地")),
+			ExtractionSuccessDetailText,
+			Specs,
+			Buttons);
+		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
+		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+	}
+
+	if (!RaidWipeOverlay)
+	{
+		TArray<TPair<FText, FLinearColor>> Specs = {
+			{ FText::FromString(TEXT("重新开始")), PrimaryBlue },
+			{ FText::FromString(TEXT("退出游戏")), DangerGray }
+		};
+		TArray<UButton*> Buttons;
+		RaidWipeOverlay = BuildModalMenuOverlay(
+			FName("Auto_Overlay_RaidWipe"),
+			FText::FromString(TEXT("全队阵亡 · KILLED IN ACTION")),
+			FLinearColor(1.0f, 0.30f, 0.28f, 1.0f),
+			FText::FromString(TEXT("撤离行动失败，背包未进安全箱的物资已遗失")),
+			RaidWipeDetailText,
+			Specs,
+			Buttons);
+		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
+		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+	}
+
+	if (!PauseMenuOverlay)
+	{
+		TArray<TPair<FText, FLinearColor>> Specs = {
+			{ FText::FromString(TEXT("继续游戏")), ActionTeal },
+			{ FText::FromString(TEXT("重新开始")), PrimaryBlue },
+			{ FText::FromString(TEXT("退出游戏")), DangerGray }
+		};
+		TArray<UButton*> Buttons;
+		PauseMenuOverlay = BuildModalMenuOverlay(
+			FName("Auto_Overlay_PauseMenu"),
+			FText::FromString(TEXT("游戏暂停 · PAUSED")),
+			FLinearColor(0.90f, 0.95f, 1.0f, 1.0f),
+			FText::FromString(TEXT("按 [Esc] 返回战场")),
+			PauseMenuDetailText,
+			Specs,
+			Buttons);
+		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleResumeMenuClicked);
+		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
+		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+	}
+}
+
+void ULSHUDWidget::SetPauseMenuVisible(bool bVisible)
+{
+	bIsPauseMenuVisible = bVisible;
+	if (bVisible && !PauseMenuOverlay && bEnableEndGameAndPauseMenus)
+	{
+		SetupMenuOverlays();
+	}
+	if (PauseMenuOverlay)
+	{
+		PauseMenuOverlay->SetVisibility(bVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
+}
+
+void ULSHUDWidget::HandleResumeMenuClicked()
+{
+	if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
+	{
+		PC->SetPauseMenuOpen(false);
+	}
+}
+
+void ULSHUDWidget::HandleRestartMenuClicked()
+{
+	if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
+	{
+		PC->RestartCurrentRaid();
+	}
+}
+
+void ULSHUDWidget::HandleQuitMenuClicked()
+{
+	if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
+	{
+		PC->QuitGameToDesktop();
 	}
 }

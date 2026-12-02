@@ -14,6 +14,7 @@ class UNiagaraSystem;
 class UCameraShakeBase;
 class USoundAttenuation;
 class USoundConcurrency;
+class UTexture2D;
 
 //武器通用委托
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnLSAmmoChanged, int32, CurrentAmmo, int32, MagazineSize, int32, ReserveAmmo);
@@ -103,6 +104,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Weapon|Ammo")
 	int32 RefillReserveAmmo(float FillRatio = 1.0f);
 	FORCEINLINE FGameplayTag GetElementTag() const { return ElementTag; }
+	FORCEINLINE const FText& GetWeaponDisplayName() const { return WeaponDisplayName; }
+	FORCEINLINE FGameplayTag GetWeaponTypeTag() const { return WeaponTypeTag; }
+	FORCEINLINE UTexture2D* GetWeaponIcon() const { return WeaponIcon; }
 	FORCEINLINE float GetCurrentSpread() const { return CurrentSpread; }
 	FORCEINLINE float GetBaseSpread() const { return BaseSpread; }
 	FORCEINLINE float GetMaxSpread() const { return MaxSpread; }
@@ -286,6 +290,10 @@ protected:
 	
 	UPROPERTY(EditDefaultsOnly, Category = "Weapon|Identity")
 	FGameplayTag WeaponTypeTag;
+
+	// 可选武器图标纹理（供 HUD 右下角武器栏展示；留空则按 WeaponTypeTag 回退默认图标）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Identity")
+	TObjectPtr<UTexture2D> WeaponIcon = nullptr;
 
 	// 该武器绑定的准星呈现形态（换枪时 HUD 依据此属性自动切换准星）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Crosshair")

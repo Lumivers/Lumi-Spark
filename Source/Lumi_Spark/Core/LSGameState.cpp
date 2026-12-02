@@ -13,6 +13,7 @@ void ALSGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 
 	DOREPLIFETIME(ALSGameState, ConnectedPlayerCount);
 	DOREPLIFETIME(ALSGameState, bIsRaidWiped);
+	DOREPLIFETIME(ALSGameState, RaidOutcome);
 }
 
 float ALSGameState::GetDynamicHealthMultiplier() const
@@ -53,8 +54,31 @@ void ALSGameState::SetRaidWiped(bool bWiped)
 {
 	if (HasAuthority())
 	{
-		bIsRaidWiped = bWiped;
+		SetRaidOutcome(bWiped ? ELSRaidOutcome::Wiped : ELSRaidOutcome::InProgress);
+	}
+}
+
+void ALSGameState::SetRaidOutcome(ELSRaidOutcome NewOutcome)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const bool bNewWiped = (NewOutcome == ELSRaidOutcome::Wiped);
+	const bool bOutcomeChanged = (RaidOutcome != NewOutcome);
+	const bool bWipeChanged = (bIsRaidWiped != bNewWiped);
+
+	RaidOutcome = NewOutcome;
+	bIsRaidWiped = bNewWiped;
+
+	if (bWipeChanged)
+	{
 		OnRaidWipeStateChanged.Broadcast(bIsRaidWiped);
+	}
+	if (bOutcomeChanged)
+	{
+		OnRaidOutcomeChanged.Broadcast(RaidOutcome);
 	}
 }
 
@@ -66,4 +90,9 @@ void ALSGameState::OnRep_ConnectedPlayerCount()
 void ALSGameState::OnRep_IsRaidWiped()
 {
 	OnRaidWipeStateChanged.Broadcast(bIsRaidWiped);
+}
+
+void ALSGameState::OnRep_RaidOutcome()
+{
+	OnRaidOutcomeChanged.Broadcast(RaidOutcome);
 }

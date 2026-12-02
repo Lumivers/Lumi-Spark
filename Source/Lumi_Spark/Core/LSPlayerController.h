@@ -21,6 +21,7 @@ class LUMI_SPARK_API ALSPlayerController : public APlayerController
 public:
 	ALSPlayerController();
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	
 	//1，Input Mapping Context（输入映射上下文）配置
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Input|Context")
@@ -119,6 +120,22 @@ public:
 	
 	UFUNCTION(BlueprintCallable, Category = "Input")
 	void SwitchToUIInputMode();
+
+	// ═══ 独立可执行版流程控制（Esc 暂停 / 重开 / 退出） ═══
+	UFUNCTION(BlueprintCallable, Category = "GameFlow")
+	void TogglePauseMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "GameFlow")
+	void SetPauseMenuOpen(bool bOpen);
+
+	UFUNCTION(BlueprintPure, Category = "GameFlow")
+	bool IsPauseMenuOpen() const { return bIsPauseMenuOpen; }
+
+	UFUNCTION(BlueprintCallable, Category = "GameFlow")
+	void RestartCurrentRaid();
+
+	UFUNCTION(BlueprintCallable, Category = "GameFlow")
+	void QuitGameToDesktop();
 	
 	//服务端权威交互完成RPC
 	UFUNCTION(Server, Reliable)
@@ -162,16 +179,28 @@ public:
 	
 	// ═══ 撤离事件客户端 RPC ═══
 	UFUNCTION(Client, Reliable)
-	void Client_OnExtractionCountdownStarted(const FText& PointName, float Duration);
+	void Client_OnExtractionCountdownStarted(const FText& PointName, float Duration, int32 AliveEnemyCount, float PenaltySeconds);
 
 	UFUNCTION(Client, Reliable)
-	void Client_OnExtractionCountdownProgress(float Progress, float RemainingTime);
+	void Client_OnExtractionCountdownProgress(float Progress, float RemainingTime, int32 AliveEnemyCount, float PenaltySeconds);
 
 	UFUNCTION(Client, Reliable)
 	void Client_OnExtractionCountdownCanceled();
 
 	UFUNCTION(Client, Reliable)
 	void Client_OnExtractionSuccess(const FLSRaidReport& Report);
+
+	UFUNCTION(Client, Reliable)
+	void Client_OnRaidWiped();
+
+	// 查询与标记该玩家是否已成功撤离（避免 GameMode 误判为团灭，并阻断重复撤离）
+	UFUNCTION(BlueprintPure, Category = "Extraction")
+	bool HasExtracted() const { return bHasExtracted; }
+
+	void SetHasExtracted(bool bExtracted) { bHasExtracted = bExtracted; }
+
+	// 服务端施加撤离成功后的无敌/退场保护（停火、免疫伤害、暂停侵蚀、离场隐身）
+	void EnterExtractedState(bool bHidePawn = true, float HideDelay = 0.35f);
 
 	// ═══ 撤离调试指令 ═══
 	// 模拟成功撤离并根据战区难度结算 (控制台输入: LS.SimulateExtract Low / Medium / Hard / Extreme)
@@ -225,6 +254,7 @@ protected:
 	void HandleSwitchToSlot2();
 	void HandleSwitchToSlot3();
 	void HandleCycleCharacter(const struct FInputActionValue& Value);
+	void HandleTogglePauseKey();
 	
 	// 滚轮视角缩放
 	void HandleZoom(const struct FInputActionValue& Value);
@@ -259,6 +289,12 @@ private:
 	bool bIsFiring = false;
 	bool bHoldFireStance = false;
 	FTimerHandle FirePoseHoldTimerHandle;
+
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Extraction", meta = (AllowPrivateAccess = "true"))
+	bool bHasExtracted = false;
+
+	bool bIsPauseMenuOpen = false;
+	bool bIsRaidEndedForPlayer = false;
 
 	// 悬停交互提示节流与脏状态缓存（避免每帧重复向 HUD 派发相同提示）
 	float InteractHoverScanAccumulator = 0.0f;

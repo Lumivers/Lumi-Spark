@@ -9,10 +9,12 @@
 #include "Core/LSEventBus.h"
 #include "Core/Lumi_SparkGameMode.h"
 #include "Character/LSCharacterBase.h"
+#include "Enemy/LSEnemyBase.h"
 #include "Extraction/ULSCorrosionComponent.h"
 #include "Extraction/ULSBackpackComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundAttenuation.h"
+#include "EngineUtils.h"
 
 ALSExtractionPoint::ALSExtractionPoint()
 {
@@ -56,17 +58,42 @@ void ALSExtractionPoint::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ALSExtractionPoint, bIsActive);
+	DOREPLIFETIME(ALSExtractionPoint, CurrentAliveEnemyCount);
+	DOREPLIFETIME(ALSExtractionPoint, CurrentPenaltySeconds);
 }
 
 void ALSExtractionPoint::BeginPlay()
 {
 	Super::BeginPlay();
 
+	if (!ExtractionSoundAttenuation && GetNetMode() != NM_DedicatedServer)
+	{
+		ExtractionSoundAttenuation = LoadObject<USoundAttenuation>(nullptr, TEXT("/Game/Audio/AttenuationPresets/ATT_Default.ATT_Default"));
+	}
+
 	if (HasAuthority())
 	{
 		TriggerBox->OnComponentBeginOverlap.AddDynamic(this, &ALSExtractionPoint::HandleTriggerBeginOverlap);
 		TriggerBox->OnComponentEndOverlap.AddDynamic(this, &ALSExtractionPoint::HandleTriggerEndOverlap);
+
+		if (ULSEventBus* EventBus = ULSEventBus::Get(this))
+		{
+			EventBus->OnEnemyKilled.AddDynamic(this, &ALSExtractionPoint::HandleGlobalEnemyKilled);
+		}
+
+		RefreshAliveEnemyPenalty(false);
 	}
+
+	UpdateZoneVisualState();
+}
+
+void ALSExtractionPoint::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (ULSEventBus* EventBus = ULSEventBus::Get(this))
+	{
+		EventBus->OnEnemyKilled.RemoveDynamic(this, &ALSExtractionPoint::HandleGlobalEnemyKilled);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void ALSExtractionPoint::SetExtractionActive(bool bNewActive, const FText& Reason)
@@ -95,6 +122,7 @@ void ALSExtractionPoint::SetExtractionActive(bool bNewActive, const FText& Reaso
 		}
 		else
 		{
+			RefreshAliveEnemyPenalty(false);
 			Multicast_PlayExtractionAudio(nullptr, ELSExtractionAudioCue::Activated, 1.0f);
 		}
 
@@ -107,14 +135,111 @@ bool ALSExtractionPoint::IsPlayerExtracting(ALSPlayerController* PC) const
 	return PC && ExtractingPlayers.Contains(PC);
 }
 
+float ALSExtractionPoint::GetCurrentRequiredExtractionDuration() const
+{
+	return FMath::Max(1.0f, ExtractionDuration) + (bEnableAliveEnemyPenalty ? FMath::Max(0.0f, CurrentPenaltySeconds) : 0.0f);
+}
+
 float ALSExtractionPoint::GetPlayerExtractionProgress(ALSPlayerController* PC) const
 {
 	if (!PC) return 0.0f;
 	if (const float* Elapsed = ExtractingPlayers.Find(PC))
 	{
-		return FMath::Clamp(*Elapsed / FMath::Max(1.0f, ExtractionDuration), 0.0f, 1.0f);
+		const float Required = GetCurrentRequiredExtractionDuration();
+		return FMath::Clamp(*Elapsed / FMath::Max(1.0f, Required), 0.0f, 1.0f);
 	}
 	return 0.0f;
+}
+
+int32 ALSExtractionPoint::CountLivingPenaltyEnemies(const ALSEnemyBase* ExcludeVictim) const
+{
+	UWorld* World = GetWorld();
+	if (!bEnableAliveEnemyPenalty || !World)
+	{
+		return 0;
+	}
+
+	const bool bUseRadius = (EnemyPenaltySearchRadius > KINDA_SMALL_NUMBER);
+	const float RadiusSq = bUseRadius ? FMath::Square(EnemyPenaltySearchRadius) : 0.0f;
+	const FVector MyLoc = GetActorLocation();
+
+	int32 AliveCount = 0;
+	for (TActorIterator<ALSEnemyBase> It(World); It; ++It)
+	{
+		const ALSEnemyBase* Enemy = *It;
+		if (!IsValid(Enemy) || Enemy == ExcludeVictim || Enemy->IsDead())
+		{
+			continue;
+		}
+		if (bUseRadius && FVector::DistSquared(MyLoc, Enemy->GetActorLocation()) > RadiusSq)
+		{
+			continue;
+		}
+		AliveCount++;
+	}
+	return AliveCount;
+}
+
+void ALSExtractionPoint::RefreshAliveEnemyPenalty(bool bNotifyExtractingPlayers, const ALSEnemyBase* ExcludeVictim)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const int32 NewAliveCount = CountLivingPenaltyEnemies(ExcludeVictim);
+	float NewPenalty = 0.0f;
+	if (bEnableAliveEnemyPenalty && NewAliveCount > 0)
+	{
+		const float RawPenalty = static_cast<float>(NewAliveCount) * FMath::Max(0.0f, PenaltySecondsPerAliveEnemy);
+		NewPenalty = (MaxEnemyPenaltySeconds > KINDA_SMALL_NUMBER) ? FMath::Min(RawPenalty, MaxEnemyPenaltySeconds) : RawPenalty;
+	}
+
+	const bool bChanged = (NewAliveCount != CurrentAliveEnemyCount) || !FMath::IsNearlyEqual(NewPenalty, CurrentPenaltySeconds);
+	if (!bChanged)
+	{
+		return;
+	}
+
+	const float OldPenalty = CurrentPenaltySeconds;
+	CurrentAliveEnemyCount = NewAliveCount;
+	CurrentPenaltySeconds = NewPenalty;
+	UpdateZoneVisualState();
+	OnExtractionPenaltyUpdated.Broadcast(CurrentAliveEnemyCount, CurrentPenaltySeconds);
+
+	if (bNotifyExtractingPlayers && !ExtractingPlayers.IsEmpty())
+	{
+		bForceProgressSyncThisTick = true;
+		const float Required = GetCurrentRequiredExtractionDuration();
+		const bool bPenaltyReduced = (CurrentPenaltySeconds < OldPenalty - KINDA_SMALL_NUMBER);
+
+		for (auto& Pair : ExtractingPlayers)
+		{
+			ALSPlayerController* PC = Pair.Key.Get();
+			if (!PC) continue;
+
+			const float Remaining = FMath::Max(0.0f, Required - Pair.Value);
+			const float Progress = FMath::Clamp(Pair.Value / FMath::Max(1.0f, Required), 0.0f, 1.0f);
+			PC->Client_OnExtractionCountdownProgress(Progress, Remaining, CurrentAliveEnemyCount, CurrentPenaltySeconds);
+			OnExtractionProgressUpdated.Broadcast(PC, Progress, Remaining);
+
+			if (bPenaltyReduced)
+			{
+				Multicast_PlayExtractionAudio(PC->GetPawn(), ELSExtractionAudioCue::PenaltyReduced, PenaltyReducedPitchMultiplier);
+			}
+		}
+	}
+}
+
+void ALSExtractionPoint::HandleGlobalEnemyKilled(AActor* Victim, AActor* Killer)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	const ALSEnemyBase* KilledEnemy = Cast<ALSEnemyBase>(Victim);
+	RefreshAliveEnemyPenalty(!ExtractingPlayers.IsEmpty(), KilledEnemy);
 }
 
 ALSPlayerController* ALSExtractionPoint::GetPlayerControllerFromActor(AActor* Actor)
@@ -136,17 +261,23 @@ void ALSExtractionPoint::HandleTriggerBeginOverlap(UPrimitiveComponent* Overlapp
 	if (!PC) return;
 
 	ALSCharacterBase* Char = Cast<ALSCharacterBase>(OtherActor);
-	if (!Char || Char->IsDead() || Char->IsDowned()) return;
+	if (!Char || Char->IsDead() || Char->IsDowned() || Char->IsExtracted() || PC->HasExtracted()) return;
 
 	// 尚未在该撤离点读条
 	if (!ExtractingPlayers.Contains(PC))
 	{
+		// 进入瞬间先刷新一次存活敌人数与动态惩罚时长
+		RefreshAliveEnemyPenalty(false);
+		const float RequiredDuration = GetCurrentRequiredExtractionDuration();
+
 		ExtractingPlayers.Add(PC, 0.0f);
-		LastCountdownSecondMap.Add(PC, FMath::CeilToInt(ExtractionDuration));
+		LastCountdownSecondMap.Add(PC, FMath::CeilToInt(RequiredDuration));
+		PenaltyRefreshAccumulator = 0.0f;
+		ProgressSyncAccumulator = 0.0f;
 		SetActorTickEnabled(true);
 
-		PC->Client_OnExtractionCountdownStarted(ExtractionPointName, ExtractionDuration);
-		OnExtractionProgressUpdated.Broadcast(PC, 0.0f, ExtractionDuration);
+		PC->Client_OnExtractionCountdownStarted(ExtractionPointName, RequiredDuration, CurrentAliveEnemyCount, CurrentPenaltySeconds);
+		OnExtractionProgressUpdated.Broadcast(PC, 0.0f, RequiredDuration);
 		Multicast_PlayExtractionAudio(Char, ELSExtractionAudioCue::Start, 1.0f);
 	}
 }
@@ -184,6 +315,26 @@ void ALSExtractionPoint::Tick(float DeltaTime)
 		return;
 	}
 
+	// 低频轮询兜底检测新刷出的敌人（击杀减时已由 HandleGlobalEnemyKilled 瞬时响应）
+	if (bEnableAliveEnemyPenalty)
+	{
+		PenaltyRefreshAccumulator += DeltaTime;
+		if (PenaltyRefreshAccumulator >= EnemyPenaltyRefreshInterval)
+		{
+			PenaltyRefreshAccumulator = 0.0f;
+			RefreshAliveEnemyPenalty(true);
+		}
+	}
+
+	ProgressSyncAccumulator += DeltaTime;
+	const bool bShouldSyncRPC = bForceProgressSyncThisTick || (ProgressSyncAccumulator >= ProgressSyncInterval);
+	if (bShouldSyncRPC)
+	{
+		ProgressSyncAccumulator = 0.0f;
+		bForceProgressSyncThisTick = false;
+	}
+
+	const float RequiredDuration = GetCurrentRequiredExtractionDuration();
 	TArray<ALSPlayerController*> ToExtract;
 	TArray<ALSPlayerController*> ToCancel;
 
@@ -200,18 +351,21 @@ void ALSExtractionPoint::Tick(float DeltaTime)
 		ALSCharacterBase* Char = Cast<ALSCharacterBase>(Pawn);
 
 		// 中途阵亡或倒地，打断撤离
-		if (!Char || Char->IsDead() || Char->IsDowned() || !TriggerBox->IsOverlappingActor(Char))
+		if (!Char || Char->IsDead() || Char->IsDowned() || Char->IsExtracted() || !TriggerBox->IsOverlappingActor(Char))
 		{
 			ToCancel.Add(PC);
 			continue;
 		}
 
-		// 累加读条时长
+		// 累加读条时长（基础时长 + 当前存活敌人动态惩罚）
 		Pair.Value += DeltaTime;
-		const float Remaining = FMath::Max(0.0f, ExtractionDuration - Pair.Value);
-		const float Progress = FMath::Clamp(Pair.Value / FMath::Max(1.0f, ExtractionDuration), 0.0f, 1.0f);
+		const float Remaining = FMath::Max(0.0f, RequiredDuration - Pair.Value);
+		const float Progress = FMath::Clamp(Pair.Value / FMath::Max(1.0f, RequiredDuration), 0.0f, 1.0f);
 
-		PC->Client_OnExtractionCountdownProgress(Progress, Remaining);
+		if (bShouldSyncRPC)
+		{
+			PC->Client_OnExtractionCountdownProgress(Progress, Remaining, CurrentAliveEnemyCount, CurrentPenaltySeconds);
+		}
 		OnExtractionProgressUpdated.Broadcast(PC, Progress, Remaining);
 
 		// 每当剩余整秒减少时触发一次倒计时蜂鸣（最后 3 秒升高音调提示即将起飞）
@@ -225,7 +379,7 @@ void ALSExtractionPoint::Tick(float DeltaTime)
 		}
 
 		// 倒计时结束，加入结算列表
-		if (Pair.Value >= ExtractionDuration)
+		if (Pair.Value >= RequiredDuration)
 		{
 			ToExtract.Add(PC);
 		}
@@ -258,7 +412,7 @@ void ALSExtractionPoint::Tick(float DeltaTime)
 
 void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 {
-	if (!HasAuthority() || !PC) return;
+	if (!HasAuthority() || !PC || PC->HasExtracted()) return;
 
 	// 1. 汇总背包与安全箱战利品
 	ULSBackpackComponent* Backpack = PC->GetBackpackComponent();
@@ -278,7 +432,10 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 	Report.ExtractedItemCount = AllLoot.Num();
 	Report.ExtractedLoot = AllLoot;
 
-	// 3. 事件广播与通知
+	// 3. 先启用无敌与退场保护并标记已撤离，确保后续 GameMode 战局评估与 AI 索敌立即生效
+	PC->EnterExtractedState(bHidePawnOnExtraction, ExtractedPawnHideDelay);
+
+	// 4. 事件广播与通知
 	OnExtractionCompleted.Broadcast(PC, Report);
 
 	if (ULSEventBus* EventBus = ULSEventBus::Get(this))
@@ -303,7 +460,40 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 
 void ALSExtractionPoint::OnRep_IsActive()
 {
-	// 客户端外观响应（例如点亮或熄灭地面指示灯）
+	UpdateZoneVisualState();
+}
+
+void ALSExtractionPoint::OnRep_PenaltyState()
+{
+	UpdateZoneVisualState();
+	OnExtractionPenaltyUpdated.Broadcast(CurrentAliveEnemyCount, CurrentPenaltySeconds);
+}
+
+void ALSExtractionPoint::UpdateZoneVisualState()
+{
+	if (!ZoneLabelText)
+	{
+		return;
+	}
+
+	if (!bIsActive)
+	{
+		ZoneLabelText->SetTextRenderColor(FColor(150, 150, 150));
+		ZoneLabelText->SetText(FText::FromString(TEXT("EXTRACTION CLOSED")));
+	}
+	else if (bEnableAliveEnemyPenalty && CurrentAliveEnemyCount > 0 && CurrentPenaltySeconds > KINDA_SMALL_NUMBER)
+	{
+		ZoneLabelText->SetTextRenderColor(FColor(255, 195, 75));
+		ZoneLabelText->SetText(FText::FromString(FString::Printf(
+			TEXT("EXTRACTION ZONE\n(+%ds PENALTY | %d HOSTILES)"),
+			FMath::RoundToInt(CurrentPenaltySeconds),
+			CurrentAliveEnemyCount)));
+	}
+	else
+	{
+		ZoneLabelText->SetTextRenderColor(FColor(80, 255, 175));
+		ZoneLabelText->SetText(FText::FromString(TEXT("EXTRACTION ZONE")));
+	}
 }
 
 void ALSExtractionPoint::Multicast_PlayExtractionAudio_Implementation(AActor* TargetPawn, ELSExtractionAudioCue Cue, float PitchMultiplier)
@@ -331,9 +521,14 @@ void ALSExtractionPoint::Multicast_PlayExtractionAudio_Implementation(AActor* Ta
 	case ELSExtractionAudioCue::Activated:
 		SoundToPlay = ExtractionActivatedSound;
 		break;
+	case ELSExtractionAudioCue::PenaltyReduced:
+		SoundToPlay = ExtractionPenaltyReducedSound
+			? ExtractionPenaltyReducedSound.Get()
+			: (bFallbackTickSoundOnPenaltyReduced ? ExtractionTickSound.Get() : nullptr);
+		break;
 	}
 
-	if (!SoundToPlay)
+	if (!SoundToPlay || ExtractionAudioVolume <= KINDA_SMALL_NUMBER)
 	{
 		return;
 	}
@@ -343,13 +538,13 @@ void ALSExtractionPoint::Multicast_PlayExtractionAudio_Implementation(AActor* Ta
 	{
 		if (Pawn->IsLocallyControlled())
 		{
-			UGameplayStatics::PlaySound2D(this, SoundToPlay, 1.0f, PitchMultiplier);
+			UGameplayStatics::PlaySound2D(this, SoundToPlay, ExtractionAudioVolume, PitchMultiplier);
 			return;
 		}
 	}
 
 	if (Cue == ELSExtractionAudioCue::Activated || Cue == ELSExtractionAudioCue::Success)
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, SoundToPlay, GetActorLocation(), 1.0f, PitchMultiplier, 0.0f, ExtractionSoundAttenuation);
+		UGameplayStatics::PlaySoundAtLocation(this, SoundToPlay, GetActorLocation(), ExtractionAudioVolume, PitchMultiplier, 0.0f, ExtractionSoundAttenuation);
 	}
 }

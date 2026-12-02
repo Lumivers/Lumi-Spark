@@ -31,6 +31,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundConcurrency.h"
+#include "Engine/Texture2D.h"
 
 namespace
 {
@@ -1196,6 +1197,10 @@ void ALSWeaponBase::InitializeFromDataAsset(const ULSWeaponDataAsset* InDataAsse
 
 	WeaponDisplayName = InDataAsset->DisplayName;
 	WeaponTypeTag = InDataAsset->WeaponTypeTag;
+	if (!InDataAsset->Icon.IsNull())
+	{
+		WeaponIcon = InDataAsset->Icon.LoadSynchronous();
+	}
 	ElementTag = InDataAsset->ElementTag;
 	ElementGauge = InDataAsset->ElementGauge;
 	FireMode = InDataAsset->FireMode;

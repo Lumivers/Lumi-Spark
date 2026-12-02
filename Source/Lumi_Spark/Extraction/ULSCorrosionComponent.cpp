@@ -1,5 +1,6 @@
 #include "Extraction/ULSCorrosionComponent.h"
 #include "Core/LSDebugHelpers.h"
+#include "Core/LSPlayerController.h"
 #include "Net/UnrealNetwork.h"
 #include "Character/LSCharacterBase.h"
 #include "Character/LSHealthComponent.h"
@@ -43,6 +44,14 @@ void ULSCorrosionComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 	if (!GetOwner() || !GetOwner()->HasAuthority())
 	{
 		return;
+	}
+
+	if (const ALSPlayerController* OwnerPC = Cast<ALSPlayerController>(GetOwner()))
+	{
+		if (OwnerPC->HasExtracted())
+		{
+			return;
+		}
 	}
 
 	// 1. 战区内侵蚀度线性持续累积（0.4% / 秒）
@@ -123,6 +132,39 @@ void ULSCorrosionComponent::ReduceCorrosion(float Amount)
 	}
 
 	OnCorrosionUpdated.Broadcast(CurrentCorrosion, MaxCorrosion);
+}
+
+void ULSCorrosionComponent::SetExtractionSafe(bool bSafe)
+{
+	if (!GetOwner() || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+
+	if (bSafe)
+	{
+		bIsInCorrosionZone = false;
+		OverloadDamageTimer = 0.0f;
+		if (bIsOverloaded)
+		{
+			bIsOverloaded = false;
+			OnCorrosionOverloadChanged.Broadcast(false);
+		}
+		SetComponentTickEnabled(false);
+
+		if (ALSCharacterBase* ActiveChar = GetActiveCharacter())
+		{
+			if (ULSHealthComponent* HealthComp = ActiveChar->GetHealthComponent())
+			{
+				HealthComp->SetHealthCapRatio(1.0f);
+			}
+		}
+	}
+	else
+	{
+		bIsInCorrosionZone = true;
+		SetComponentTickEnabled(true);
+	}
 }
 
 bool ULSCorrosionComponent::UsePurificationInjector(float CleanseAmount)

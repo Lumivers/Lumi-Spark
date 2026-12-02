@@ -622,7 +622,7 @@ AActor* ALSEnemySpawner::FindNearestAlivePlayer(const FVector& ReferenceLocation
 
 		if (const ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(Pawn))
 		{
-			if (LSChar->IsDead() || LSChar->IsDowned())
+			if (LSChar->IsDead() || LSChar->IsDowned() || LSChar->IsExtracted())
 			{
 				continue;
 			}

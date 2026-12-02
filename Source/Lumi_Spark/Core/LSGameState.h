@@ -2,10 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameStateBase.h"
+#include "Extraction/LSExtractionTypes.h"
 #include "LSGameState.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLSPlayerCountChanged, int32, NewPlayerCount);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLSRaidWipeStateChanged, bool, bIsWiped);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLSRaidOutcomeChanged, ELSRaidOutcome, NewOutcome);
 
 /**
  * Lumi-Spark 全局战斗状态中枢 (GameState)
@@ -37,12 +39,19 @@ public:
 	// ─── 服务端权威操作（由 GameMode 调用） ───
 	void SetConnectedPlayerCount(int32 NewCount);
 	void SetRaidWiped(bool bWiped);
+	void SetRaidOutcome(ELSRaidOutcome NewOutcome);
 	
 	UFUNCTION(BlueprintPure, Category = "GameSession")
 	int32 GetConnectedPlayerCount() const { return ConnectedPlayerCount; }
 	
 	UFUNCTION(BlueprintPure, Category = "GameSession")
 	bool IsRaidWiped() const { return bIsRaidWiped; }
+
+	UFUNCTION(BlueprintPure, Category = "GameSession")
+	ELSRaidOutcome GetRaidOutcome() const { return RaidOutcome; }
+
+	UFUNCTION(BlueprintPure, Category = "GameSession")
+	bool IsRaidEnded() const { return RaidOutcome != ELSRaidOutcome::InProgress; }
 	
 public:
 	// ─── 委托事件 ───
@@ -51,6 +60,9 @@ public:
 	
 	UPROPERTY(BlueprintAssignable, Category = "GameSession|Events")
 	FOnLSRaidWipeStateChanged OnRaidWipeStateChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "GameSession|Events")
+	FOnLSRaidOutcomeChanged OnRaidOutcomeChanged;
 	
 protected:
 	//当前连接并活跃的玩家总人数（权威属性复制）
@@ -60,6 +72,10 @@ protected:
 	//是否已触发全队覆灭（权威属性复制）
 	UPROPERTY(ReplicatedUsing = OnRep_IsRaidWiped, VisibleInstanceOnly, BlueprintReadOnly, Category = "GameSession")
 	bool bIsRaidWiped = false;
+
+	// 全局战局结局状态（明确区分撤离胜利与全队团灭）
+	UPROPERTY(ReplicatedUsing = OnRep_RaidOutcome, VisibleInstanceOnly, BlueprintReadOnly, Category = "GameSession")
+	ELSRaidOutcome RaidOutcome = ELSRaidOutcome::InProgress;
 	
 	/**
 	 * 人数缩放梯度配置（索引 0 对应 1人，索引 1 对应 2人，以此类推）
@@ -76,4 +92,7 @@ protected:
 	
 	UFUNCTION()
 	void OnRep_IsRaidWiped();
+
+	UFUNCTION()
+	void OnRep_RaidOutcome();
 };

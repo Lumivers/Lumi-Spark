@@ -9,6 +9,7 @@ namespace LSTags
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Dashing,    "State.Dashing");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_ADS,        "State.ADS");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Invincible, "State.Invincible");
+	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Extracted,  "State.Extracted");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Dead,       "State.Dead");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Downed,     "State.Downed");
 	UE_DEFINE_GAMEPLAY_TAG(TAG_State_Reviving,   "State.Reviving");

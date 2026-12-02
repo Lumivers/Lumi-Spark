@@ -7,6 +7,8 @@
 #include "Character/LSStaminaComponent.h"
 #include "Character/LSEnergyComponent.h"
 #include "Core/LSPlayerController.h"
+#include "Core/Lumi_SparkGameMode.h"
+#include "Weapon/LSWeaponBase.h"
 #include "Weapon/LSWeaponComponent.h"
 #include "Element/LSElementComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -461,6 +463,8 @@ void ALSCharacterBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ALSCharacterBase, bIsDowned);
+	DOREPLIFETIME(ALSCharacterBase, bIsExtracted);
+	DOREPLIFETIME(ALSCharacterBase, bHideOnExtraction);
 }
 
 bool ALSCharacterBase::IsDead() const
@@ -470,7 +474,7 @@ bool ALSCharacterBase::IsDead() const
 
 float ALSCharacterBase::TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser)
 {
-	if (!HasAuthority() || IsDead())
+	if (!HasAuthority() || IsDead() || IsExtracted() || HasMatchingGameplayTag(LSTags::TAG_State_Invincible))
 	{
 		return 0.0f;
 	}
@@ -498,8 +502,111 @@ void ALSCharacterBase::HandleHealthComponentDeath()
 	Die(nullptr);
 }
 
+void ALSCharacterBase::SetExtractedProtection(bool bHideMesh, float HideDelay)
+{
+	if (!HasAuthority() || bIsExtracted)
+	{
+		return;
+	}
+
+	bIsExtracted = true;
+	bHideOnExtraction = bHideMesh;
+	SetCanBeDamaged(false);
+	ApplyExtractedProtectionEffects(HideDelay);
+}
+
+void ALSCharacterBase::OnRep_IsExtracted()
+{
+	if (bIsExtracted)
+	{
+		SetCanBeDamaged(false);
+		ApplyExtractedProtectionEffects(0.0f);
+	}
+}
+
+void ALSCharacterBase::ApplyExtractedProtectionEffects(float HideDelay)
+{
+	ActiveGameplayTags.AddTag(LSTags::TAG_State_Invincible);
+	ActiveGameplayTags.AddTag(LSTags::TAG_State_Extracted);
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
+	}
+
+	if (WeaponComponent)
+	{
+		WeaponComponent->StopFire();
+	}
+	if (ThrowableComponent && ThrowableComponent->IsAimingThrow())
+	{
+		ThrowableComponent->StopAimingThrow(true);
+	}
+	if (ULSMovementComponent* MoveComp = GetLSMovementComponent())
+	{
+		MoveComp->StopSprint();
+		MoveComp->SetAiming(false);
+		MoveComp->StopMovementImmediately();
+		MoveComp->DisableMovement();
+	}
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Capsule->SetCollisionResponseToAllChannels(ECR_Ignore);
+	}
+
+	if (bHideOnExtraction)
+	{
+		if (HideDelay > KINDA_SMALL_NUMBER && GetWorld())
+		{
+			GetWorld()->GetTimerManager().SetTimer(
+				ExtractedHideTimerHandle,
+				this,
+				&ALSCharacterBase::HideExtractedCharacterVisuals,
+				HideDelay,
+				false);
+		}
+		else
+		{
+			HideExtractedCharacterVisuals();
+		}
+	}
+}
+
+void ALSCharacterBase::HideExtractedCharacterVisuals()
+{
+	if (USkeletalMeshComponent* MeshComp = GetMesh())
+	{
+		MeshComp->SetHiddenInGame(true, true);
+	}
+	if (WeaponComponent)
+	{
+		if (ALSWeaponBase* Primary = WeaponComponent->GetPrimaryWeapon())
+		{
+			Primary->SetActorHiddenInGame(true);
+		}
+		if (ALSWeaponBase* Secondary = WeaponComponent->GetSecondaryWeapon())
+		{
+			Secondary->SetActorHiddenInGame(true);
+		}
+		if (ALSWeaponBase* Current = WeaponComponent->GetCurrentWeapon())
+		{
+			Current->SetActorHiddenInGame(true);
+		}
+	}
+}
+
 void ALSCharacterBase::Die(AActor* Killer)
 {
+	// 已撤离玩家受无敌退场保护，绝不再触发死亡与团灭流程
+	if (IsExtracted() || ActiveGameplayTags.HasTag(LSTags::TAG_State_Dead))
+	{
+		return;
+	}
+
+	ActiveGameplayTags.AddTag(LSTags::TAG_State_Dead);
+	ActiveGameplayTags.RemoveTag(LSTags::TAG_State_Downed);
+
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
@@ -510,12 +617,32 @@ void ALSCharacterBase::Die(AActor* Killer)
 	{
 		WeaponComponent->StopFire();
 	}
+	if (ThrowableComponent && ThrowableComponent->IsAimingThrow())
+	{
+		ThrowableComponent->StopAimingThrow(true);
+	}
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+		MoveComp->DisableMovement();
+	}
+
+	if (HasAuthority())
+	{
+		if (ALumi_SparkGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ALumi_SparkGameMode>() : nullptr)
+		{
+			GM->CheckRaidWipeCondition();
+		}
+	}
 }
 
 void ALSCharacterBase::Revive(AActor* Reviver, float RestoredHealthPercent)
 {
 	bIsDowned = false;
 	BleedoutRemainingTimer = 0.0f;
+	ActiveGameplayTags.RemoveTag(LSTags::TAG_State_Downed);
+	ActiveGameplayTags.RemoveTag(LSTags::TAG_State_Dead);
+
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
@@ -535,8 +662,14 @@ void ALSCharacterBase::Revive(AActor* Reviver, float RestoredHealthPercent)
 
 void ALSCharacterBase::EnterDownedState(AActor* Killer)
 {
+	if (IsExtracted() || IsDead() || bIsDowned)
+	{
+		return;
+	}
+
 	bIsDowned = true;
 	BleedoutRemainingTimer = DownedBleedoutMaxTime;
+	ActiveGameplayTags.AddTag(LSTags::TAG_State_Downed);
 
 	if (WeaponComponent)
 	{
@@ -551,6 +684,14 @@ void ALSCharacterBase::EnterDownedState(AActor* Killer)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().SetTimer(BleedoutTimerHandle, this, &ALSCharacterBase::HandleBleedoutTick, 1.0f, true);
+	}
+
+	if (HasAuthority())
+	{
+		if (ALumi_SparkGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ALumi_SparkGameMode>() : nullptr)
+		{
+			GM->CheckRaidWipeCondition();
+		}
 	}
 }
 
@@ -573,7 +714,7 @@ void ALSCharacterBase::OnRep_IsDowned()
 
 bool ALSCharacterBase::CanInteract(AActor* Interactor) const
 {
-	return bIsDowned && !IsDead();
+	return bIsDowned && !IsDead() && !IsExtracted();
 }
 
 FText ALSCharacterBase::GetInteractPrompt(AActor* Interactor) const

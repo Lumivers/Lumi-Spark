@@ -97,6 +97,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Corrosion|Config")
 	void SetInCorrosionZone(bool bInZone) { bIsInCorrosionZone = bInZone; }
 
+	/** 撤离成功后进入安全态：停止侵蚀累积并清除过载流血，防止撤离结算后仍被毒死 */
+	UFUNCTION(BlueprintCallable, Category = "Corrosion|Config")
+	void SetExtractionSafe(bool bSafe);
+
 	// ═══ 状态查询接口 ═══
 
 	/** 侵蚀度百分比 [0.0, 1.0] */

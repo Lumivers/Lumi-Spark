@@ -4,6 +4,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "LSTypes.h"
+#include "Extraction/LSExtractionTypes.h"
 #include "LSEventBus.generated.h"
 
 //1，战斗与伤害事件委托
@@ -22,6 +23,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLSShieldBroken, AActor*, Target,
 
 // 5, 搜打撤出击结算事件委托
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLSPlayerExtracted, APlayerController*, Controller, const FLSRaidReport&, RaidReport);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnLSRaidEnded, ELSRaidOutcome, Outcome);
 
 UCLASS()
 class LUMI_SPARK_API ULSEventBus : public UGameInstanceSubsystem
@@ -61,4 +63,7 @@ public:
 	
 	UPROPERTY(BlueprintAssignable, Category = "Events|Extraction")
 	FOnLSPlayerExtracted OnPlayerExtracted;
+
+	UPROPERTY(BlueprintAssignable, Category = "Events|Extraction")
+	FOnLSRaidEnded OnRaidEnded;
 };

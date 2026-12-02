@@ -138,6 +138,14 @@ public:
 	// 存活状态：直接向生命组件查询唯一真相源
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Health")
 	bool IsDead() const;
+
+	// 是否已安全撤离（撤离后免疫一切伤害与 AI 索敌）
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Extraction")
+	bool IsExtracted() const { return bIsExtracted || ActiveGameplayTags.HasTag(LSTags::TAG_State_Extracted); }
+
+	// 施加撤离成功后的无敌与退场保护（服务端权威调用并同步客户端）
+	UFUNCTION(BlueprintCallable, Category = "Extraction")
+	void SetExtractedProtection(bool bHideMesh = true, float HideDelay = 0.35f);
 	
 	// 倒地与救援生命周期
 	UFUNCTION(BlueprintCallable, Category = "Health|Downed")
@@ -207,6 +215,13 @@ protected:
 	// 倒地网络状态同步
 	UPROPERTY(ReplicatedUsing = OnRep_IsDowned, VisibleInstanceOnly, BlueprintReadOnly, Category = "Health|Downed")
 	bool bIsDowned = false;
+
+	// 已撤离网络状态同步（控制无敌标签、碰撞关闭与离场隐身）
+	UPROPERTY(ReplicatedUsing = OnRep_IsExtracted, VisibleInstanceOnly, BlueprintReadOnly, Category = "Extraction")
+	bool bIsExtracted = false;
+
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Extraction")
+	bool bHideOnExtraction = true;
 	
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Health|Downed")
 	float DownedBleedoutMaxTime = 45.0f;
@@ -218,9 +233,16 @@ protected:
 	float BleedoutRemainingTimer = 0.0f;
 	
 	FTimerHandle BleedoutTimerHandle;
+	FTimerHandle ExtractedHideTimerHandle;
 	
 	UFUNCTION()
 	void OnRep_IsDowned();
+
+	UFUNCTION()
+	void OnRep_IsExtracted();
+
+	void ApplyExtractedProtectionEffects(float HideDelay);
+	void HideExtractedCharacterVisuals();
 	
 	void HandleBleedoutTick();
 
