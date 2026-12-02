@@ -1,6 +1,7 @@
 ﻿#include "LSUHDWidget.h"
 #include "Weapon/LSWeaponBase.h"
 #include "Weapon/LSWeaponComponent.h"
+#include "Weapon/LSThrowableComponent.h"
 #include "Core/LSEventBus.h"
 #include "Core/LSPlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -129,6 +130,15 @@ void ULSHUDWidget::NativeDestruct()
 	if (CachedWeaponComp)
 	{
 		CachedWeaponComp->OnWeaponChanged.RemoveDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
+	}
+	if (BoundStaminaComp)
+	{
+		BoundStaminaComp->OnStaminaChanged.RemoveDynamic(this, &ULSHUDWidget::HandleStaminaChanged);
+		BoundStaminaComp->OnStaminaExhausted.RemoveDynamic(this, &ULSHUDWidget::HandleStaminaExhausted);
+	}
+	if (BoundThrowableComp)
+	{
+		BoundThrowableComp->OnGrenadeCountChanged.RemoveDynamic(this, &ULSHUDWidget::HandleGrenadeCountChanged);
 	}
 	if (CurrentBoundWeapon)
 	{
@@ -428,6 +438,17 @@ void ULSHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 
 	// 9. 更新所有存活的限量伤害跳字位置与渐隐
 	UpdateFloatingDamagePops(InDeltaTime);
+
+	// 10. 更新角色身侧弧形体力条与手雷预瞄高亮状态
+	UpdateCharacterStaminaArc(InDeltaTime);
+	if (BoundThrowableComp)
+	{
+		const bool bAimingNow = BoundThrowableComp->IsAimingThrow();
+		if (bAimingNow != bWasAimingGrenade)
+		{
+			UpdateGrenadeSlotDisplay(BoundThrowableComp->GetCurrentGrenadeCount(), BoundThrowableComp->GetMaxGrenadeCount(), bAimingNow);
+		}
+	}
 }
 
 void ULSHUDWidget::BindToWeapon(ALSWeaponBase* Weapon)
@@ -653,6 +674,58 @@ int32 ULSHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Allotte
 
 			MaxLayer += 1;
 		}
+	}
+
+	// 角色身侧弧形体力条（屏幕空间投影，满体力自动淡出）
+	if (bEnableCharacterStaminaArc && StaminaArcAlpha > 0.01f && bHasValidStaminaArcPos)
+	{
+		constexpr int32 ArcSegments = 20;
+		auto BuildArcPoints = [this](float FillRatio) -> TArray<FVector2f>
+		{
+			TArray<FVector2f> Points;
+			const int32 Segs = FMath::Max(2, FMath::RoundToInt(static_cast<float>(ArcSegments) * FillRatio));
+			Points.Reserve(Segs + 1);
+			const FVector2f ArcCenter(static_cast<float>(StaminaArcScreenPos.X), static_cast<float>(StaminaArcScreenPos.Y));
+			const float Radius = FMath::Max(12.0f, StaminaArcRadius);
+			const float EndDeg = StaminaArcStartDeg + (StaminaArcSweepDeg * FMath::Clamp(FillRatio, 0.0f, 1.0f));
+			for (int32 i = 0; i <= Segs; ++i)
+			{
+				const float T = static_cast<float>(i) / static_cast<float>(Segs);
+				const float Rad = FMath::DegreesToRadians(FMath::Lerp(StaminaArcStartDeg, EndDeg, T));
+				Points.Emplace(ArcCenter.X + FMath::Cos(Rad) * Radius, ArcCenter.Y + FMath::Sin(Rad) * Radius);
+			}
+			return Points;
+		};
+
+		FLinearColor BgCol = StaminaArcBgColor;
+		BgCol.A *= StaminaArcAlpha;
+		FSlateDrawElement::MakeLines(
+			OutDrawElements,
+			MaxLayer + 1,
+			AllottedGeometry.ToPaintGeometry(),
+			BuildArcPoints(1.0f),
+			ESlateDrawEffect::None,
+			BgCol,
+			true,
+			StaminaArcThickness + 3.0f
+		);
+
+		if (CachedStaminaRatio > 0.01f)
+		{
+			FLinearColor FillCol = bStaminaExhaustedVisual ? StaminaArcExhaustedColor : StaminaArcFillColor;
+			FillCol.A *= StaminaArcAlpha;
+			FSlateDrawElement::MakeLines(
+				OutDrawElements,
+				MaxLayer + 2,
+				AllottedGeometry.ToPaintGeometry(),
+				BuildArcPoints(CachedStaminaRatio),
+				ESlateDrawEffect::None,
+				FillCol,
+				true,
+				StaminaArcThickness
+			);
+		}
+		MaxLayer += 2;
 	}
 
 	return MaxLayer;
@@ -1009,6 +1082,11 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
     if (BoundStaminaComp)
     {
         BoundStaminaComp->OnStaminaChanged.RemoveDynamic(this, &ULSHUDWidget::HandleStaminaChanged);
+        BoundStaminaComp->OnStaminaExhausted.RemoveDynamic(this, &ULSHUDWidget::HandleStaminaExhausted);
+    }
+    if (BoundThrowableComp)
+    {
+        BoundThrowableComp->OnGrenadeCountChanged.RemoveDynamic(this, &ULSHUDWidget::HandleGrenadeCountChanged);
     }
     if (BoundEnergyComp)
     {
@@ -1047,7 +1125,16 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
     if (BoundStaminaComp)
     {
         BoundStaminaComp->OnStaminaChanged.AddDynamic(this, &ULSHUDWidget::HandleStaminaChanged);
-        OnStaminaUpdated(BoundStaminaComp->GetCurrentStamina(), BoundStaminaComp->GetMaxStamina(), BoundStaminaComp->GetStaminaRatio());
+        BoundStaminaComp->OnStaminaExhausted.AddDynamic(this, &ULSHUDWidget::HandleStaminaExhausted);
+        CachedStaminaRatio = BoundStaminaComp->GetStaminaRatio();
+        OnStaminaUpdated(BoundStaminaComp->GetCurrentStamina(), BoundStaminaComp->GetMaxStamina(), CachedStaminaRatio);
+    }
+
+    BoundThrowableComp = BoundCharacter->GetThrowableComponent();
+    if (BoundThrowableComp)
+    {
+        BoundThrowableComp->OnGrenadeCountChanged.AddDynamic(this, &ULSHUDWidget::HandleGrenadeCountChanged);
+        UpdateGrenadeSlotDisplay(BoundThrowableComp->GetCurrentGrenadeCount(), BoundThrowableComp->GetMaxGrenadeCount(), BoundThrowableComp->IsAimingThrow());
     }
 
     BoundEnergyComp = BoundCharacter->GetEnergyComponent();
@@ -1084,8 +1171,29 @@ void ULSHUDWidget::HandleLowHealth(float CurrentHealth, float MaxHealth)
 
 void ULSHUDWidget::HandleStaminaChanged(float CurrentStamina, float MaxStamina)
 {
-    const float Ratio = (MaxStamina > 0.0f) ? (CurrentStamina / MaxStamina) : 0.0f;
+    const float Ratio = (MaxStamina > 0.0f) ? FMath::Clamp(CurrentStamina / MaxStamina, 0.0f, 1.0f) : 0.0f;
+    CachedStaminaRatio = Ratio;
+    if (Ratio >= 0.15f)
+    {
+        bStaminaExhaustedVisual = false;
+    }
+    if (Ratio < 0.999f)
+    {
+        StaminaFullHoldTimer = StaminaArcFadeOutDelay;
+    }
     OnStaminaUpdated(CurrentStamina, MaxStamina, Ratio);
+}
+
+void ULSHUDWidget::HandleStaminaExhausted()
+{
+    bStaminaExhaustedVisual = true;
+    StaminaFullHoldTimer = StaminaArcFadeOutDelay;
+}
+
+void ULSHUDWidget::HandleGrenadeCountChanged(int32 CurrentCount, int32 MaxCount)
+{
+    const bool bAimingNow = BoundThrowableComp ? BoundThrowableComp->IsAimingThrow() : false;
+    UpdateGrenadeSlotDisplay(CurrentCount, MaxCount, bAimingNow);
 }
 
 void ULSHUDWidget::HandleSkillCooldownChanged(float CurrentCooldown, float MaxCooldown)
@@ -1657,9 +1765,111 @@ void ULSHUDWidget::SetupCombatHUD()
 				}
 			}
 
+			// [E] 风涡聚怪手雷战术道具卡
+			{
+				USizeBox* GrenadeSize = NewObject<USizeBox>(this);
+				GrenadeSize->SetMinDesiredWidth(310.0f);
+
+				GrenadeSlotBorder = NewObject<UBorder>(this, FName("Auto_Grenade_SlotCard"));
+				GrenadeSlotBorder->SetBrush(FSlateColorBrush(FLinearColor::White));
+				GrenadeSlotBorder->SetBrushColor(FLinearColor(0.03f, 0.05f, 0.08f, 0.80f));
+				GrenadeSlotBorder->SetPadding(FMargin(0.0f, 5.0f, 12.0f, 5.0f));
+
+				UHorizontalBox* GRow = NewObject<UHorizontalBox>(this);
+
+				USizeBox* StripSize = NewObject<USizeBox>(this);
+				StripSize->SetWidthOverride(4.0f);
+				StripSize->SetHeightOverride(34.0f);
+				GrenadeSlotStrip = NewObject<UBorder>(this);
+				GrenadeSlotStrip->SetBrush(FSlateColorBrush(FLinearColor::White));
+				GrenadeSlotStrip->SetBrushColor(FLinearColor(0.36f, 0.95f, 0.78f, 1.0f));
+				StripSize->SetContent(GrenadeSlotStrip);
+				if (UHorizontalBoxSlot* SSlot = GRow->AddChildToHorizontalBox(StripSize))
+				{
+					SSlot->SetPadding(FMargin(0.0f, 0.0f, 8.0f, 0.0f));
+					SSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				UTextBlock* KeyText = NewObject<UTextBlock>(this);
+				KeyText->SetText(FText::FromString(TEXT("E")));
+				KeyText->SetColorAndOpacity(FSlateColor(FLinearColor(0.36f, 0.95f, 0.78f, 1.0f)));
+				FSlateFontInfo KeyFont = KeyText->GetFont();
+				KeyFont.Size = 15;
+				KeyText->SetFont(KeyFont);
+				if (UHorizontalBoxSlot* KSlot = GRow->AddChildToHorizontalBox(KeyText))
+				{
+					KSlot->SetPadding(FMargin(2.0f, 0.0f, 10.0f, 0.0f));
+					KSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				UBorder* AnemoBadge = NewObject<UBorder>(this);
+				AnemoBadge->SetBrush(FSlateColorBrush(FLinearColor::White));
+				AnemoBadge->SetBrushColor(FLinearColor(0.05f, 0.20f, 0.16f, 0.95f));
+				AnemoBadge->SetPadding(FMargin(7.0f, 2.0f));
+				UTextBlock* AnemoText = NewObject<UTextBlock>(this);
+				AnemoText->SetText(FText::FromString(TEXT("风")));
+				AnemoText->SetColorAndOpacity(FSlateColor(FLinearColor(0.36f, 0.95f, 0.78f, 1.0f)));
+				FSlateFontInfo AnemoFont = AnemoText->GetFont();
+				AnemoFont.Size = 12;
+				AnemoText->SetFont(AnemoFont);
+				AnemoBadge->SetContent(AnemoText);
+				if (UHorizontalBoxSlot* BSlot = GRow->AddChildToHorizontalBox(AnemoBadge))
+				{
+					BSlot->SetPadding(FMargin(0.0f, 0.0f, 10.0f, 0.0f));
+					BSlot->SetVerticalAlignment(VAlign_Center);
+				}
+
+				UVerticalBox* GInfoCol = NewObject<UVerticalBox>(this);
+				UTextBlock* GName = NewObject<UTextBlock>(this);
+				GName->SetText(FText::FromString(TEXT("风涡聚怪雷")));
+				GName->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.98f, 1.0f, 1.0f)));
+				FSlateFontInfo GNameFont = GName->GetFont();
+				GNameFont.Size = 13;
+				GName->SetFont(GNameFont);
+				GInfoCol->AddChildToVerticalBox(GName);
+
+				GrenadeStatusText = NewObject<UTextBlock>(this);
+				GrenadeStatusText->SetText(FText::FromString(TEXT("长按 [E] 预瞄投掷")));
+				GrenadeStatusText->SetColorAndOpacity(FSlateColor(FLinearColor(0.68f, 0.80f, 0.86f, 0.90f)));
+				FSlateFontInfo GStatFont = GrenadeStatusText->GetFont();
+				GStatFont.Size = 11;
+				GrenadeStatusText->SetFont(GStatFont);
+				GInfoCol->AddChildToVerticalBox(GrenadeStatusText);
+
+				if (UHorizontalBoxSlot* InfoSlot = GRow->AddChildToHorizontalBox(GInfoCol))
+				{
+					InfoSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+					InfoSlot->SetVerticalAlignment(VAlign_Center);
+					InfoSlot->SetPadding(FMargin(0.0f, 0.0f, 10.0f, 0.0f));
+				}
+
+				GrenadeCountText = NewObject<UTextBlock>(this);
+				GrenadeCountText->SetText(FText::FromString(TEXT("3 / 3")));
+				GrenadeCountText->SetJustification(ETextJustify::Right);
+				GrenadeCountText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.98f, 1.0f, 1.0f)));
+				GrenadeCountText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+				GrenadeCountText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+				FSlateFontInfo GCountFont = GrenadeCountText->GetFont();
+				GCountFont.Size = 16;
+				GrenadeCountText->SetFont(GCountFont);
+				if (UHorizontalBoxSlot* CSlot = GRow->AddChildToHorizontalBox(GrenadeCountText))
+				{
+					CSlot->SetVerticalAlignment(VAlign_Center);
+					CSlot->SetHorizontalAlignment(HAlign_Right);
+				}
+
+				GrenadeSlotBorder->SetContent(GRow);
+				GrenadeSize->SetContent(GrenadeSlotBorder);
+
+				if (UVerticalBoxSlot* GVSlot = WeaponRackContainer->AddChildToVerticalBox(GrenadeSize))
+				{
+					GVSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 6.0f));
+				}
+			}
+
 			// 底部快捷键提示行
 			UTextBlock* HintText = NewObject<UTextBlock>(this);
-			HintText->SetText(FText::FromString(TEXT("[1 / 2] 切枪   ·   [R] 换弹   ·   [F] 交互   ·   [Esc] 菜单")));
+			HintText->SetText(FText::FromString(TEXT("[1 / 2] 切枪   ·   [R] 换弹   ·   [E] 风涡手雷   ·   [F] 交互   ·   [Esc] 菜单")));
 			HintText->SetJustification(ETextJustify::Right);
 			HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.70f, 0.78f, 0.88f, 0.80f)));
 			FSlateFontInfo HintFont = HintText->GetFont();
@@ -1683,6 +1893,7 @@ void ULSHUDWidget::SetupCombatHUD()
 
 	UpdatePlayerHealthBarDisplay(CachedPlayerHealth, CachedPlayerMaxHealth);
 	UpdateWeaponSlotsDisplay();
+	UpdateGrenadeSlotDisplay(CachedGrenadeCount, CachedMaxGrenadeCount, bWasAimingGrenade);
 }
 
 void ULSHUDWidget::UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHealth)
@@ -1711,6 +1922,110 @@ void ULSHUDWidget::UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHe
 		PlayerHealthValueText->SetColorAndOpacity(FSlateColor(bIsLow
 			? FLinearColor(1.0f, 0.35f, 0.35f, 1.0f)
 			: FLinearColor(0.96f, 0.98f, 1.0f, 1.0f)));
+	}
+}
+
+void ULSHUDWidget::UpdateCharacterStaminaArc(float DeltaTime)
+{
+	if (!bEnableCharacterStaminaArc || !BoundCharacter || BoundCharacter->IsDead() || BoundCharacter->IsExtracted())
+	{
+		StaminaArcAlpha = 0.0f;
+		bHasValidStaminaArcPos = false;
+		return;
+	}
+
+	if (BoundStaminaComp)
+	{
+		CachedStaminaRatio = BoundStaminaComp->GetStaminaRatio();
+		if (CachedStaminaRatio >= 0.15f)
+		{
+			bStaminaExhaustedVisual = false;
+		}
+	}
+
+	if (CachedStaminaRatio < 0.999f)
+	{
+		StaminaFullHoldTimer = StaminaArcFadeOutDelay;
+	}
+	else if (StaminaFullHoldTimer > 0.0f)
+	{
+		StaminaFullHoldTimer = FMath::Max(0.0f, StaminaFullHoldTimer - DeltaTime);
+	}
+
+	const bool bShouldShow = (!bHideStaminaArcWhenFull || CachedStaminaRatio < 0.999f || StaminaFullHoldTimer > 0.0f);
+	const float TargetAlpha = bShouldShow ? 1.0f : 0.0f;
+	StaminaArcAlpha = FMath::FInterpTo(StaminaArcAlpha, TargetAlpha, DeltaTime, bShouldShow ? 16.0f : 6.0f);
+
+	if (StaminaArcAlpha <= 0.01f)
+	{
+		bHasValidStaminaArcPos = false;
+		return;
+	}
+
+	if (APlayerController* OwningPC = GetOwningPlayer())
+	{
+		const FRotator CamYaw(0.0f, OwningPC->GetControlRotation().Yaw, 0.0f);
+		const FVector CamRight = FRotationMatrix(CamYaw).GetUnitAxis(EAxis::Y);
+		const FVector WorldAnchor = BoundCharacter->GetActorLocation()
+			+ CamRight * StaminaArcSideOffsetCm
+			+ FVector(0.0f, 0.0f, StaminaArcHeightOffsetCm);
+		bHasValidStaminaArcPos = UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(OwningPC, WorldAnchor, StaminaArcScreenPos, true);
+	}
+	else
+	{
+		bHasValidStaminaArcPos = false;
+	}
+}
+
+void ULSHUDWidget::UpdateGrenadeSlotDisplay(int32 CurrentCount, int32 MaxCount, bool bAimingThrow)
+{
+	CachedGrenadeCount = CurrentCount;
+	CachedMaxGrenadeCount = FMath::Max(1, MaxCount);
+	bWasAimingGrenade = bAimingThrow;
+
+	if (!bEnableProceduralCombatHUD || !GrenadeSlotBorder)
+	{
+		return;
+	}
+
+	const bool bHasAny = (CachedGrenadeCount > 0);
+	const FLinearColor AnemoAccent(0.36f, 0.95f, 0.78f, 1.0f);
+	const FLinearColor AimingTint(0.10f, 0.24f, 0.22f, 0.94f);
+	const FLinearColor IdleTint(0.03f, 0.05f, 0.08f, 0.80f);
+
+	GrenadeSlotBorder->SetRenderOpacity(bHasAny ? 1.0f : 0.55f);
+	GrenadeSlotBorder->SetBrushColor(bAimingThrow ? AimingTint : IdleTint);
+
+	if (GrenadeSlotStrip)
+	{
+		GrenadeSlotStrip->SetBrushColor(bHasAny ? AnemoAccent : FLinearColor(0.45f, 0.48f, 0.52f, 0.8f));
+	}
+
+	if (GrenadeStatusText)
+	{
+		if (!bHasAny)
+		{
+			GrenadeStatusText->SetText(FText::FromString(TEXT("手雷已耗尽")));
+			GrenadeStatusText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.40f, 0.35f, 0.95f)));
+		}
+		else if (bAimingThrow)
+		{
+			GrenadeStatusText->SetText(FText::FromString(TEXT("预瞄抛物线 · 松开 [E] 投掷")));
+			GrenadeStatusText->SetColorAndOpacity(FSlateColor(AnemoAccent));
+		}
+		else
+		{
+			GrenadeStatusText->SetText(FText::FromString(TEXT("长按 [E] 预瞄投掷")));
+			GrenadeStatusText->SetColorAndOpacity(FSlateColor(FLinearColor(0.68f, 0.80f, 0.86f, 0.90f)));
+		}
+	}
+
+	if (GrenadeCountText)
+	{
+		GrenadeCountText->SetText(FText::FromString(FString::Printf(TEXT("%d / %d"), CachedGrenadeCount, CachedMaxGrenadeCount)));
+		GrenadeCountText->SetColorAndOpacity(FSlateColor(bHasAny
+			? (bAimingThrow ? AnemoAccent : FLinearColor(0.95f, 0.98f, 1.0f, 1.0f))
+			: FLinearColor(1.0f, 0.35f, 0.30f, 1.0f)));
 	}
 }
 
@@ -2076,6 +2391,7 @@ void ULSHUDWidget::SetupMenuOverlays()
 	{
 		TArray<TPair<FText, FLinearColor>> Specs = {
 			{ FText::FromString(TEXT("再来一局")), ActionTeal },
+			{ FText::FromString(TEXT("返回主界面")), PrimaryBlue },
 			{ FText::FromString(TEXT("退出游戏")), DangerGray }
 		};
 		TArray<UButton*> Buttons;
@@ -2088,13 +2404,15 @@ void ULSHUDWidget::SetupMenuOverlays()
 			Specs,
 			Buttons);
 		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
-		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleReturnToMenuClicked);
+		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
 	}
 
 	if (!RaidWipeOverlay)
 	{
 		TArray<TPair<FText, FLinearColor>> Specs = {
 			{ FText::FromString(TEXT("重新开始")), PrimaryBlue },
+			{ FText::FromString(TEXT("返回主界面")), FLinearColor(0.20f, 0.30f, 0.44f, 0.95f) },
 			{ FText::FromString(TEXT("退出游戏")), DangerGray }
 		};
 		TArray<UButton*> Buttons;
@@ -2107,7 +2425,8 @@ void ULSHUDWidget::SetupMenuOverlays()
 			Specs,
 			Buttons);
 		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
-		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleReturnToMenuClicked);
+		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
 	}
 
 	if (!PauseMenuOverlay)
@@ -2115,6 +2434,7 @@ void ULSHUDWidget::SetupMenuOverlays()
 		TArray<TPair<FText, FLinearColor>> Specs = {
 			{ FText::FromString(TEXT("继续游戏")), ActionTeal },
 			{ FText::FromString(TEXT("重新开始")), PrimaryBlue },
+			{ FText::FromString(TEXT("返回主界面")), FLinearColor(0.20f, 0.30f, 0.44f, 0.95f) },
 			{ FText::FromString(TEXT("退出游戏")), DangerGray }
 		};
 		TArray<UButton*> Buttons;
@@ -2128,7 +2448,8 @@ void ULSHUDWidget::SetupMenuOverlays()
 			Buttons);
 		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleResumeMenuClicked);
 		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
-		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleReturnToMenuClicked);
+		if (Buttons.IsValidIndex(3) && Buttons[3]) Buttons[3]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
 	}
 }
 
@@ -2158,6 +2479,14 @@ void ULSHUDWidget::HandleRestartMenuClicked()
 	if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
 	{
 		PC->RestartCurrentRaid();
+	}
+}
+
+void ULSHUDWidget::HandleReturnToMenuClicked()
+{
+	if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
+	{
+		PC->ReturnToMainMenu();
 	}
 }
 

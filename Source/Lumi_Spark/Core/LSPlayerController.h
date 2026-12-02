@@ -135,6 +135,9 @@ public:
 	void RestartCurrentRaid();
 
 	UFUNCTION(BlueprintCallable, Category = "GameFlow")
+	void ReturnToMainMenu();
+
+	UFUNCTION(BlueprintCallable, Category = "GameFlow")
 	void QuitGameToDesktop();
 	
 	//服务端权威交互完成RPC

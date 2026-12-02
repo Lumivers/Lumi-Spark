@@ -8,6 +8,7 @@
 #include "Core/LSPlayerController.h"
 #include "Core/LSEventBus.h"
 #include "Core/Lumi_SparkGameMode.h"
+#include "Core/LSGameInstance.h"
 #include "Character/LSCharacterBase.h"
 #include "Enemy/LSEnemyBase.h"
 #include "Extraction/ULSCorrosionComponent.h"
@@ -424,10 +425,20 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 		AllLoot.Append(Backpack->SecureBoxSlots);
 	}
 
-	// 2. 构建权威战报
+	// 2. 构建权威战报（若由主菜单选关进入，则按玩家选择的威胁等级记录）
 	FLSRaidReport Report;
 	Report.Status = ELSExtractionStatus::Extracted;
 	Report.HazardLevel = ZoneHazard;
+	if (const UWorld* World = GetWorld())
+	{
+		if (const ULSGameInstance* GI = World->GetGameInstance<ULSGameInstance>())
+		{
+			if (GI->HasPendingRaidSelection())
+			{
+				Report.HazardLevel = GI->GetSelectedHazard();
+			}
+		}
+	}
 	Report.TotalExtractedValue = TotalValue;
 	Report.ExtractedItemCount = AllLoot.Num();
 	Report.ExtractedLoot = AllLoot;

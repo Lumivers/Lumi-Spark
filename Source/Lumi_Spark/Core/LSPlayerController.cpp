@@ -23,6 +23,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Core/LSGameState.h"
+#include "Core/LSGameInstance.h"
 ALSPlayerController::ALSPlayerController()
 {
 	bShowMouseCursor = false;
@@ -172,9 +173,11 @@ void ALSPlayerController::SetupInputComponent()
 		InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ALSPlayerController::HandleZoomIn);
 		InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ALSPlayerController::HandleZoomOut);
 
-		// 原生基础键位兜底绑定（保证即便 IMC 漏配也能顺畅体验切枪与手雷）
+		// 原生基础键位兜底绑定（保证即便 IMC 漏配也能顺畅体验切枪与手雷，E 为手雷主键并兼容 G）
 		InputComponent->BindKey(EKeys::One, IE_Pressed, this, &ALSPlayerController::HandleSwitchToSlot1);
 		InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ALSPlayerController::HandleSwitchToSlot2);
+		InputComponent->BindKey(EKeys::E, IE_Pressed, this, &ALSPlayerController::HandleThrowGrenadeStarted);
+		InputComponent->BindKey(EKeys::E, IE_Released, this, &ALSPlayerController::HandleThrowGrenadeCompleted);
 		InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ALSPlayerController::HandleThrowGrenadeStarted);
 		InputComponent->BindKey(EKeys::G, IE_Released, this, &ALSPlayerController::HandleThrowGrenadeCompleted);
 
@@ -538,6 +541,11 @@ void ALSPlayerController::HandleBurst()
 
 void ALSPlayerController::HandleThrowGrenadeStarted()
 {
+	if (bIsPauseMenuOpen || bHasExtracted || bIsRaidEndedForPlayer)
+	{
+		return;
+	}
+
 	if (ALSCharacterBase* Char = GetPawn<ALSCharacterBase>())
 	{
 		if (ULSThrowableComponent* ThrowComp = Char->GetThrowableComponent())
@@ -691,6 +699,27 @@ void ALSPlayerController::RestartCurrentRaid()
 			RestartLevel();
 		}
 	}
+}
+
+void ALSPlayerController::ReturnToMainMenu()
+{
+	SetPause(false);
+	bIsPauseMenuOpen = false;
+	bIsRaidEndedForPlayer = false;
+	bHasExtracted = false;
+
+	if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+	{
+		HUD->SetPauseMenuVisible(false);
+	}
+
+	if (ULSGameInstance* GI = GetGameInstance<ULSGameInstance>())
+	{
+		GI->OpenMainMenuLevel(this);
+		return;
+	}
+
+	UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Maps/MainMenuMap")));
 }
 
 void ALSPlayerController::QuitGameToDesktop()

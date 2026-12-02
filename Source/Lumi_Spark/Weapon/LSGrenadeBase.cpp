@@ -56,13 +56,25 @@ void ALSGrenadeBase::BeginPlay()
 {
     Super::BeginPlay();
 
-    // 忽略生成者自身（防止刚扔出手雷与自己反弹）
-    if (AActor* MyInstigator = GetInstigator())
+    if (ProjectileMovement)
     {
-        CollisionComp->IgnoreActorWhenMoving(MyInstigator, true);
+        ProjectileMovement->bShouldBounce = !bExplodeOnImpact;
     }
 
-    //启动引信倒计时
+    // 忽略生成者自身（防止刚扔出手雷与自己碰撞）
+    if (CollisionComp)
+    {
+        if (AActor* MyOwner = GetOwner())
+        {
+            CollisionComp->IgnoreActorWhenMoving(MyOwner, true);
+        }
+        if (AActor* MyInstigator = GetInstigator())
+        {
+            CollisionComp->IgnoreActorWhenMoving(MyInstigator, true);
+        }
+    }
+
+    // 启动保底引信倒计时（未触地时超时兜底引爆）
     if (FuseTime > 0.f)
     {
         GetWorldTimerManager().SetTimer(FuseTimerHandle, this, &ALSGrenadeBase::Explode, FuseTime, false);
@@ -71,7 +83,12 @@ void ALSGrenadeBase::BeginPlay()
 
 void ALSGrenadeBase::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* OtherActor, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit)
 {
-    // 冲击雷机制：触碰非自生物体瞬间起爆
+    if (OtherActor && (OtherActor == GetOwner() || OtherActor == GetInstigator()))
+    {
+        return;
+    }
+
+    // 冲击雷机制：触碰地面/墙体/敌人瞬间起爆
     if (bExplodeOnImpact)
     {
         Explode();
@@ -79,7 +96,7 @@ void ALSGrenadeBase::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* Other
     }
 
     // 普通引信雷：碰撞弹跳播放撞击声
-    if (BounceSound && Hit.bBlockingHit && OtherActor != GetInstigator())
+    if (BounceSound && Hit.bBlockingHit)
     {
         UGameplayStatics::PlaySoundAtLocation(this, BounceSound, Hit.ImpactPoint, 0.6f);
     }
@@ -315,6 +332,7 @@ ALSGrenade_Anemo::ALSGrenade_Anemo()
 	ExplosionImpulse = 55000.0f;          // 高吸附牵引力
 	bInwardPull = true;                   // 开启向心牵引黑洞机制
 	ElementGauge = ELSElementGauge::Light; // 风元素不驻留，默认 1U 触发扩散
+	ResidualFieldRadius = 480.0f;         // 风旋持续吸怪领域覆盖半径（4.8 米）
 }
 
 void ALSGrenadeBase::SpawnResidualField(const FVector& FieldLocation)

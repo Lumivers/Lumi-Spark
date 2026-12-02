@@ -57,9 +57,9 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, CateGory = "Grenade|Fuse", meta = (ClampMin = 0.1f))
     float FuseTime = 2.5f;
 
-    // 是否触碰任意障碍物/敌人即瞬间引爆（冲击雷属性）
+    // 是否触碰任意障碍物/敌人即瞬间引爆（冲击雷属性，默认开启碰到即炸）
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, CateGory = "Grenade|Fuse")
-    bool bExplodeOnImpact = false;
+    bool bExplodeOnImpact = true;
 
     // ─── 伤害与爆炸波及半径 ───
 	// 爆炸核心基础伤害

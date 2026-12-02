@@ -14,6 +14,7 @@ class ULSSkillComponent;
 class ULSHealthComponent;
 class ULSStaminaComponent;
 class ULSEnergyComponent;
+class ULSThrowableComponent;
 class UBorder;
 class UButton;
 class UHorizontalBox;
@@ -464,7 +465,9 @@ protected:
 	// 同步绑定并刷新主副双武器槽位
 	void RefreshWeaponSlots();
 	void UpdateWeaponSlotsDisplay();
+	void UpdateGrenadeSlotDisplay(int32 CurrentCount, int32 MaxCount, bool bAimingThrow);
 	void UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHealth);
+	void UpdateCharacterStaminaArc(float DeltaTime);
 	void UnbindWeaponSlotListeners();
 
 	UButton* CreateStyledMenuButton(const FName& ButtonName, const FText& ButtonLabel, const FLinearColor& ButtonColor);
@@ -502,6 +505,43 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Health")
 	FLinearColor HealthBarLowColor = FLinearColor(0.96f, 0.22f, 0.22f, 1.0f);
+
+	// 角色身侧弧形体力条配置（屏幕空间投影，满体力自动淡出）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	bool bEnableCharacterStaminaArc = true;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	bool bHideStaminaArcWhenFull = true;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc", meta = (ClampMin = "0.0"))
+	float StaminaArcFadeOutDelay = 0.9f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	float StaminaArcSideOffsetCm = 52.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	float StaminaArcHeightOffsetCm = 24.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc", meta = (ClampMin = "12.0"))
+	float StaminaArcRadius = 36.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc", meta = (ClampMin = "1.5"))
+	float StaminaArcThickness = 5.5f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	float StaminaArcStartDeg = 55.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	float StaminaArcSweepDeg = -110.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	FLinearColor StaminaArcFillColor = FLinearColor(0.24f, 0.85f, 1.0f, 1.0f);
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	FLinearColor StaminaArcExhaustedColor = FLinearColor(1.0f, 0.34f, 0.28f, 1.0f);
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
+	FLinearColor StaminaArcBgColor = FLinearColor(0.04f, 0.06f, 0.09f, 0.65f);
 
 	// 是否启用 C++ 自动创建的交互提示与长按进度条（若蓝图已自绘可通过此开关关闭）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Interaction")
@@ -565,6 +605,12 @@ protected:
 	void HandleStaminaChanged(float CurrentStamina, float MaxStamina);
 
 	UFUNCTION()
+	void HandleStaminaExhausted();
+
+	UFUNCTION()
+	void HandleGrenadeCountChanged(int32 CurrentCount, int32 MaxCount);
+
+	UFUNCTION()
 	void HandleSkillCooldownChanged(float CurrentCooldown, float MaxCooldown);
 
 	UFUNCTION()
@@ -601,6 +647,9 @@ private:
 	void HandleRestartMenuClicked();
 
 	UFUNCTION()
+	void HandleReturnToMenuClicked();
+
+	UFUNCTION()
 	void HandleQuitMenuClicked();
 
 private:
@@ -621,6 +670,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<ULSWeaponComponent> CachedWeaponComp = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ULSThrowableComponent> BoundThrowableComp = nullptr;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ALSWeaponBase> CurrentBoundWeapon = nullptr;
@@ -659,6 +711,18 @@ private:
 	UPROPERTY(Transient)
 	FLSHUDWeaponSlotWidgets WeaponSlotCards[2];
 
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> GrenadeSlotBorder = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> GrenadeSlotStrip = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> GrenadeStatusText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> GrenadeCountText = nullptr;
+
 	TWeakObjectPtr<ALSWeaponBase> BoundSlotWeapons[2];
 
 	// 胜利结算 / 团灭结算 / Esc 暂停遮罩菜单
@@ -686,6 +750,17 @@ private:
 	bool bIsPauseMenuVisible = false;
 	float CachedPlayerHealth = 1000.0f;
 	float CachedPlayerMaxHealth = 1000.0f;
+
+	float CachedStaminaRatio = 1.0f;
+	float StaminaFullHoldTimer = 0.0f;
+	float StaminaArcAlpha = 0.0f;
+	bool bStaminaExhaustedVisual = false;
+	bool bHasValidStaminaArcPos = false;
+	FVector2D StaminaArcScreenPos = FVector2D::ZeroVector;
+
+	int32 CachedGrenadeCount = 3;
+	int32 CachedMaxGrenadeCount = 3;
+	bool bWasAimingGrenade = false;
 
 	FText CachedExtractionPointName;
 	bool bHasNotifiedRaidWiped = false;
