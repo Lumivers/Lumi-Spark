@@ -12,6 +12,8 @@
 #include "Net/UnrealNetwork.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "UObject/ConstructorHelpers.h"
 
 ALSElementalField::ALSElementalField()
 {
@@ -24,6 +26,14 @@ ALSElementalField::ALSElementalField()
 	FieldSphere->SetCollisionResponseToAllChannels(ECR_Ignore);
 	FieldSphere->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
 	RootComponent = FieldSphere;
+
+	// 默认加载风旋逆向水波 Niagara 特效，确保打包 Cooker 自动收录该特效及依赖材质
+	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> AnemoVortexFinder(
+		TEXT("/Game/Effects/Particles/Grenades/NS_AnemoVortex.NS_AnemoVortex"));
+	if (AnemoVortexFinder.Succeeded())
+	{
+		AnemoFieldNiagaraSystem = AnemoVortexFinder.Object;
+	}
 }
 
 void ALSElementalField::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -101,21 +111,44 @@ void ALSElementalField::ConfigureFieldState()
 	SpawnFieldNiagaraIfConfigured();
 }
 
+UNiagaraSystem* ALSElementalField::GetEffectiveFieldNiagaraSystem() const
+{
+	if (FieldNiagaraSystem)
+	{
+		return FieldNiagaraSystem.Get();
+	}
+
+	if (ElementTag == LSTags::TAG_Element_Anemo)
+	{
+		return AnemoFieldNiagaraSystem.Get();
+	}
+
+	return nullptr;
+}
+
 void ALSElementalField::SpawnFieldNiagaraIfConfigured()
 {
-	if (GetNetMode() == NM_DedicatedServer || ActiveFieldNiagaraComp || !FieldNiagaraSystem || !FieldSphere)
+	UNiagaraSystem* NiagaraAsset = GetEffectiveFieldNiagaraSystem();
+	if (GetNetMode() == NM_DedicatedServer || ActiveFieldNiagaraComp || !NiagaraAsset || !FieldSphere)
 	{
 		return;
 	}
 
 	ActiveFieldNiagaraComp = UNiagaraFunctionLibrary::SpawnSystemAttached(
-		FieldNiagaraSystem,
+		NiagaraAsset,
 		FieldSphere,
 		NAME_None,
 		FVector::ZeroVector,
 		FRotator::ZeroRotator,
 		EAttachLocation::KeepRelativeOffset,
 		true);
+
+	// 默认风旋资产按 480cm 基准半径制作，运行期按实际 FieldRadius 等比对齐地面圆盘
+	if (ActiveFieldNiagaraComp && ElementTag == LSTags::TAG_Element_Anemo && !FieldNiagaraSystem)
+	{
+		const float RadiusScale = FMath::Max(0.25f, FieldRadius / 480.0f);
+		ActiveFieldNiagaraComp->SetRelativeScale3D(FVector(RadiusScale, RadiusScale, 1.0f));
+	}
 }
 
 void ALSElementalField::HandleAnemoPullTick()
@@ -129,7 +162,7 @@ void ALSElementalField::HandleAnemoPullTick()
 	FieldSphere->GetOverlappingActors(OverlappingActors, APawn::StaticClass());
 
 	const FVector Center = GetActorLocation();
-	const bool bInstigatorIsPlayer = FieldInstigator && FieldInstigator->IsA(ALSCharacterBase::StaticClass());
+	const bool bInstigatorIsEnemy = FieldInstigator && FieldInstigator->IsA(ALSEnemyBase::StaticClass());
 
 	for (AActor* Victim : OverlappingActors)
 	{
@@ -138,10 +171,14 @@ void ALSElementalField::HandleAnemoPullTick()
 			continue;
 		}
 
-		// 不拉扯己方玩家角色
-		if (bInstigatorIsPlayer && Victim->IsA(ALSCharacterBase::StaticClass()))
+		// 非敌方释放的元素场（含玩家自身及 FieldInstigator 缺省情况）不拉扯己方玩家角色
+		if (!bInstigatorIsEnemy)
 		{
-			continue;
+			const APawn* VictimPawn = Cast<APawn>(Victim);
+			if (Victim->IsA(ALSCharacterBase::StaticClass()) || (VictimPawn && VictimPawn->IsPlayerControlled()))
+			{
+				continue;
+			}
 		}
 
 		ACharacter* VictimChar = Cast<ACharacter>(Victim);
@@ -242,18 +279,25 @@ void ALSElementalField::HandlePeriodicTick()
 	FieldSphere->GetOverlappingActors(OverlappingActors, APawn::StaticClass());
 
 	// 尚未配置自定义 Niagara 粒子时，保留简洁地面范围提示圈
-	if (!FieldNiagaraSystem)
+	if (!GetEffectiveFieldNiagaraSystem())
 	{
 		DrawDebugCircle(GetWorld(), GetActorLocation(), FieldRadius, 32, GetFieldDebugColor(), false, TickInterval + 0.05f, 0, 2.5f, FVector(0, 0, 1), FVector(1, 0, 0));
 	}
 
-	const bool bInstigatorIsPlayer = FieldInstigator && FieldInstigator->IsA(ALSCharacterBase::StaticClass());
+	const bool bInstigatorIsEnemy = FieldInstigator && FieldInstigator->IsA(ALSEnemyBase::StaticClass());
 
 	for (AActor* Victim : OverlappingActors)
 	{
-		// 忽略自身与手雷投掷者
+		// 忽略自身与手雷投掷者；非敌方领域同时忽略所有己方玩家角色
 		if (!Victim || Victim == FieldInstigator) continue;
-		if (bInstigatorIsPlayer && Victim->IsA(ALSCharacterBase::StaticClass())) continue;
+		if (!bInstigatorIsEnemy)
+		{
+			const APawn* VictimPawn = Cast<APawn>(Victim);
+			if (Victim->IsA(ALSCharacterBase::StaticClass()) || (VictimPawn && VictimPawn->IsPlayerControlled()))
+			{
+				continue;
+			}
+		}
 
 		// 1. 火海领域：持续 DoT 伤害与 1U 弱火附着
 		if (ElementTag == LSTags::TAG_Element_Pyro)

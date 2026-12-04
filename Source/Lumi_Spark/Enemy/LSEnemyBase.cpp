@@ -429,10 +429,14 @@ float ALSEnemyBase::TakeDamage(float DamageAmount, FDamageEvent const& DamageEve
 		AdjustedDamage = ShieldComponent->AbsorbDamage(AdjustedDamage, DmgElement, InstigatorPawn ? InstigatorPawn : DamageCauser);
 	}
 
-	// 3. 记录仇恨值 (ThreatComponent)：严格记入解析出的攻击者 Pawn
+	// 3. 记录仇恨值 (ThreatComponent)：严格记入解析出的攻击者 Pawn，并通知 AI 控制器用于塔防仇恨阈值判定
 	if (ThreatComponent && InstigatorPawn)
 	{
 		ThreatComponent->AddThreatFromDamage(InstigatorPawn, AdjustedDamage, false);
+		if (ALSAIController* AIC = Cast<ALSAIController>(GetController()))
+		{
+			AIC->NotifyDamagedByAttacker(InstigatorPawn, PostResistanceDamage);
+		}
 	}
 
 	// 4. 剩余伤害移交生命组件

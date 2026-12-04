@@ -15,6 +15,10 @@ class ULSHealthComponent;
 class ULSStaminaComponent;
 class ULSEnergyComponent;
 class ULSThrowableComponent;
+class ALSEnemySpawner;
+class ALSExtractionPoint;
+class ALSAmmoSupplyPoint;
+class ALSDefenseCore;
 class UBorder;
 class UButton;
 class UHorizontalBox;
@@ -79,6 +83,19 @@ struct FLSHUDDamagePopEntry
 	FLinearColor BaseColor = FLinearColor::White;
 	float RemainingTime = 0.0f;
 	float TotalLifeTime = 0.65f;
+};
+
+// 玩家受击屏幕方位提示条条目
+USTRUCT()
+struct FLSHUDDirectionalHitEntry
+{
+	GENERATED_BODY()
+
+	FVector WorldOrigin = FVector::ZeroVector;
+	float TimeRemaining = 0.0f;
+	float TotalDuration = 0.90f;
+	float Intensity = 1.0f;
+	bool bShieldOnly = false;
 };
 
 UCLASS(Abstract)
@@ -453,6 +470,9 @@ protected:
 	// 初始化撤离提示与进度条控件（若蓝图未手动摆放则自动构建）
 	void SetupExtractionHUD();
 
+	// 初始化左上角波次进度与撤离点/补给箱方位指引条
+	void SetupObjectiveHUD();
+
 	// 初始化交互提示与长按进度条控件（若蓝图未手动摆放则自动构建）
 	void SetupInteractHUD();
 
@@ -468,6 +488,8 @@ protected:
 	void UpdateGrenadeSlotDisplay(int32 CurrentCount, int32 MaxCount, bool bAimingThrow);
 	void UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHealth);
 	void UpdateCharacterStaminaArc(float DeltaTime);
+	void RefreshObjectiveActorCache();
+	void UpdateObjectiveTrackerHUD(float DeltaTime);
 	void UnbindWeaponSlotListeners();
 
 	UButton* CreateStyledMenuButton(const FName& ButtonName, const FText& ButtonLabel, const FLinearColor& ButtonColor);
@@ -543,9 +565,59 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|StaminaArc")
 	FLinearColor StaminaArcBgColor = FLinearColor(0.04f, 0.06f, 0.09f, 0.65f);
 
+	// 顶部波次进度与撤离点/补给箱方向距离指示配置
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Objective")
+	bool bEnableObjectiveTrackerHUD = true;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Objective", meta = (ClampMin = "0.05"))
+	float ObjectiveRefreshInterval = 0.15f;
+
 	// 是否启用 C++ 自动创建的交互提示与长按进度条（若蓝图已自绘可通过此开关关闭）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|Interaction")
 	bool bEnableAutoInteractHUD = true;
+
+	// 玩家受击屏幕红晕、低血量警戒与方位指示配置
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback")
+	bool bEnablePlayerHitFeedbackHUD = true;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "0.05"))
+	float HitVignetteDuration = 0.38f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float HitVignetteMaxAlpha = 0.58f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "20.0"))
+	float HitVignetteEdgeDepthPx = 110.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback")
+	FLinearColor HealthHitVignetteColor = FLinearColor(0.92f, 0.08f, 0.06f, 1.0f);
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback")
+	FLinearColor ShieldHitVignetteColor = FLinearColor(0.24f, 0.78f, 1.0f, 1.0f);
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "0.0", ClampMax = "0.6"))
+	float LowHealthEdgePulseThreshold = 0.25f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float LowHealthEdgePulseMaxAlpha = 0.28f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "0.1"))
+	float DirectionalHitDuration = 0.90f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "30.0"))
+	float DirectionalHitArcRadius = 92.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "5.0", ClampMax = "60.0"))
+	float DirectionalHitArcHalfSpanDeg = 22.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "1.5"))
+	float DirectionalHitArcThickness = 4.5f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback")
+	FLinearColor DirectionalHitColor = FLinearColor(1.0f, 0.24f, 0.16f, 1.0f);
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "HUD|HitFeedback", meta = (ClampMin = "1", ClampMax = "12"))
+	int32 MaxDirectionalHitEntries = 6;
 
 	// 生成一条先入先出限量伤害跳字
 	void SpawnFloatingDamagePop(const FLSDamageContext& DamageContext);
@@ -618,6 +690,13 @@ protected:
 
 	UFUNCTION()
 	void HandleGlobalRaidWiped();
+
+	UFUNCTION()
+	void HandlePlayerHitFeedback(FVector DamageOrigin, bool bHasDamageOrigin, bool bShieldAbsorbedOnly, float Intensity);
+
+	void TriggerPlayerHitFeedback(const FVector& DamageOrigin, bool bHasDamageOrigin, bool bShieldAbsorbedOnly, float Intensity);
+	void UpdatePlayerHitFeedback(float DeltaTime);
+	int32 PaintPlayerHitFeedback(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 MaxLayer) const;
 
 private:
 	void BindToWeapon(ALSWeaponBase* Weapon);
@@ -723,6 +802,29 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> GrenadeCountText = nullptr;
 
+	// 左上角波次防守与撤离方位指示控件
+	UPROPERTY(Transient)
+	TObjectPtr<UBorder> ObjectivePanelContainer = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ObjectiveWaveText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ObjectiveWaypointText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ObjectiveCoreText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UProgressBar> ObjectiveCoreHealthBar = nullptr;
+
+	TArray<TWeakObjectPtr<ALSEnemySpawner>> CachedSpawners;
+	TArray<TWeakObjectPtr<ALSExtractionPoint>> CachedExtractionPoints;
+	TArray<TWeakObjectPtr<ALSAmmoSupplyPoint>> CachedSupplyPoints;
+	TWeakObjectPtr<ALSDefenseCore> CachedDefenseCore;
+	float ObjectiveRefreshAccumulator = 0.0f;
+	float ObjectiveActorCacheAge = 99.0f;
+
 	TWeakObjectPtr<ALSWeaponBase> BoundSlotWeapons[2];
 
 	// 胜利结算 / 团灭结算 / Esc 暂停遮罩菜单
@@ -775,4 +877,12 @@ private:
 	// 已构建的可复用跳字控件池
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UTextBlock>> DamagePopWidgetPool;
+
+	// 玩家屏幕受击红晕与方位提示运行时状态
+	float HitVignetteTimeRemaining = 0.0f;
+	float HitVignettePeakAlpha = 0.0f;
+	FLinearColor ActiveHitVignetteColor = FLinearColor(0.92f, 0.08f, 0.06f, 1.0f);
+	float LowHealthPulseTime = 0.0f;
+	float TimeSinceLastPlayerHitFeedback = 99.0f;
+	TArray<FLSHUDDirectionalHitEntry> ActiveDirectionalHits;
 };

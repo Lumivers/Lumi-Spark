@@ -19,6 +19,26 @@ class ULSHealthComponent;
 class ULSStaminaComponent;
 class ULSEnergyComponent;
 class ULSThrowableComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
+class USoundBase;
+class UCameraShakeBase;
+
+// 角色受击视觉/方向反馈动态多播委托（供本地玩家 HUD 等系统解耦订阅）
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FOnLSCharacterHitFeedback, FVector, DamageOrigin, bool, bHasDamageOrigin, bool, bShieldAbsorbedOnly, float, Intensity);
+
+/** 角色模型单个材质槽内已缓存的受击闪白参数快照 */
+USTRUCT()
+struct FLSCharacterFlashSlotParam
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> MID = nullptr;
+
+	FName ParamName = NAME_None;
+	FLinearColor OriginalColor = FLinearColor::White;
+};
 
 UCLASS()
 class LUMI_SPARK_API ALSCharacterBase : public ACharacter, public ILSInteractableInterface
@@ -29,6 +49,7 @@ public:
 	ALSCharacterBase(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 	
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaTime) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -130,6 +151,68 @@ public:
 	// 触发一次躯干受力脉冲（由武器开火或技能调用）
 	UFUNCTION(BlueprintCallable, Category = "Combat|Recoil")
 	void AddSpineRecoilKick(float Multiplier = 1.0f);
+
+	// ═══ 角色受击视觉与触感反馈（模型闪白 + 镜头受创脉冲 + 受击音效 + HUD 解耦事件） ═══
+
+	/** 本地玩家受击事件（多播到达本地端后触发，供 HUD 绘制受击红晕与方向指示） */
+	UPROPERTY(BlueprintAssignable, Category = "Character|HitFeedback")
+	FOnLSCharacterHitFeedback OnCharacterHitFeedback;
+
+	/** 是否开启受击角色材质闪白 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	bool bEnableHitFlash = true;
+
+	/** 可选：UE5 原生覆盖闪白材质（SetOverlayMaterial；留空则自动驱动角色材质球参数全通道闪白） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	TObjectPtr<UMaterialInterface> HitFlashOverlayMaterial;
+
+	/** 若配置了 HitFlashOverlayMaterial，可选驱动其中渐隐权重的标量参数名 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	FName HitFlashOverlayAlphaParamName = FName(TEXT("HitFlashAlpha"));
+
+	/** 未配置 OverlayMaterial 时优先探测的向量参数名（默认兼容 M_AnimMan_Default / M_Mannequin_Body 的 BaseColor） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	FName HitFlashColorParamName = FName(TEXT("BaseColor"));
+
+	/** 生命承伤时的角色闪白颜色（HDR > 1 可确保暗部与深色护甲同样显眼闪白） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	FLinearColor HitFlashColor = FLinearColor(4.5f, 4.5f, 4.5f, 1.0f);
+
+	/** 纯护盾吸收伤害时的角色闪光颜色（偏青白提示护盾格挡） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	FLinearColor ShieldHitFlashColor = FLinearColor(1.4f, 3.6f, 5.0f, 1.0f);
+
+	/** 受击闪白持续时长（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback", meta = (ClampMin = "0.02", UIMin = "0.02"))
+	float HitFlashDuration = 0.12f;
+
+	/** 受击视觉/抖动触发冷却（秒，防止高射速多弹丸连续刷帧闪屏） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback", meta = (ClampMin = "0.0"))
+	float HitFeedbackCooldown = 0.08f;
+
+	/** 受击瞬间叠加到脊椎程序化后坐力的微仰冲量倍率（0 表示关闭） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback", meta = (ClampMin = "0.0"))
+	float HitSpineFlinchMultiplier = 0.45f;
+
+	/** 受击瞬间给予摄像机广角 FOV 的轻脉冲回缩角度（度，不偏转准星） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback", meta = (ClampMin = "0.0", ClampMax = "8.0"))
+	float HitCameraFovPunchDeg = 1.6f;
+
+	/** 可选：玩家受击时触发的镜头震动资产 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	TSubclassOf<UCameraShakeBase> HitCameraShakeClass;
+
+	/** 可选：本地玩家受击提示音效 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback")
+	TObjectPtr<USoundBase> HitSound;
+
+	/** 受击音效触发冷却（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character|HitFeedback", meta = (ClampMin = "0.0"))
+	float HitSoundCooldown = 0.18f;
+
+	/** 在当前客户端直接触发一次模型闪白（可供非 TakeDamage 通路的 DoT 扣血兜底调用） */
+	UFUNCTION(BlueprintCallable, Category = "Character|HitFeedback")
+	void TriggerLocalHitFlash(bool bShieldAbsorbedOnly = false);
 
 	// 角色固有元素属性（供同色微粒判定）
 	UFUNCTION(BlueprintPure, Category = "Character|Identity")
@@ -255,4 +338,26 @@ protected:
 
 	// 缓存当前是否处于 ALS Aiming(2) 战斗举枪态
 	bool bIsCombatFacingActive = false;
+
+	// ═══ 受击闪白与多播同步内部状态 ═══
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastPlayHitFeedback(FVector DamageOrigin, bool bHasDamageOrigin, bool bShieldAbsorbedOnly, float Intensity);
+
+	void EnsureFlashMaterialsCached();
+	void UpdateHitFlash();
+	void StopHitFlash();
+
+	UPROPERTY(Transient)
+	TArray<FLSCharacterFlashSlotParam> CachedFlashSlotParams;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> OverlayHitFlashMID = nullptr;
+
+	bool bHasCachedFlashMaterials = false;
+	bool bIsHitFlashing = false;
+	double HitFlashStartTime = 0.0;
+	double LastHitFeedbackTime = -10.0;
+	double LastHitSoundTime = -10.0;
+	FLinearColor ActiveHitFlashColor = FLinearColor::White;
+	FTimerHandle HitFlashTimerHandle;
 };

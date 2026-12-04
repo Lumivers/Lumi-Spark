@@ -1,10 +1,37 @@
 ﻿#include "Core/LSGameState.h"
+#include "Core/LSEventBus.h"
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 
 ALSGameState::ALSGameState()
 {
 	bReplicates = true;
+}
+
+void ALSGameState::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (HasAuthority())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			RaidStartWorldTime = static_cast<float>(World->GetTimeSeconds());
+		}
+		if (ULSEventBus* EventBus = ULSEventBus::Get(this))
+		{
+			EventBus->OnEnemyKilled.AddDynamic(this, &ALSGameState::HandleEnemyKilled);
+		}
+	}
+}
+
+void ALSGameState::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (ULSEventBus* EventBus = ULSEventBus::Get(this))
+	{
+		EventBus->OnEnemyKilled.RemoveDynamic(this, &ALSGameState::HandleEnemyKilled);
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void ALSGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -14,6 +41,25 @@ void ALSGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ALSGameState, ConnectedPlayerCount);
 	DOREPLIFETIME(ALSGameState, bIsRaidWiped);
 	DOREPLIFETIME(ALSGameState, RaidOutcome);
+	DOREPLIFETIME(ALSGameState, TotalEnemiesKilled);
+	DOREPLIFETIME(ALSGameState, RaidStartWorldTime);
+}
+
+float ALSGameState::GetElapsedRaidSeconds() const
+{
+	if (const UWorld* World = GetWorld())
+	{
+		return FMath::Max(0.0f, static_cast<float>(World->GetTimeSeconds()) - RaidStartWorldTime);
+	}
+	return 0.0f;
+}
+
+void ALSGameState::HandleEnemyKilled(AActor* Victim, AActor* Killer)
+{
+	if (HasAuthority() && Victim)
+	{
+		TotalEnemiesKilled++;
+	}
 }
 
 float ALSGameState::GetDynamicHealthMultiplier() const

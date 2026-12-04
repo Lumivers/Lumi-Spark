@@ -59,6 +59,9 @@ class LUMI_SPARK_API ULSGameInstance : public UGameInstance
 public:
 	ULSGameInstance();
 
+	virtual void Init() override;
+	virtual void Shutdown() override;
+
 	/** 主菜单入口地图路径 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Menu|Config")
 	FName MainMenuLevelName = TEXT("/Game/Maps/MainMenuMap");
@@ -99,6 +102,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Menu|Navigation", meta = (WorldContext = "WorldContextObject"))
 	bool LaunchSelectedRaid(const UObject* WorldContextObject);
 
+	/** 是否在点击开始关卡后显示预加载进度条并启用异步包预热 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Menu|Loading")
+	bool bEnableAsyncLevelPreload = true;
+
+	/** 当前是否正在执行异步预加载流程 */
+	UFUNCTION(BlueprintPure, Category = "Menu|Loading")
+	bool IsPreloadingLevel() const { return bIsPreloadingLevel; }
+
+	/** 当前预加载进度（0.0 ~ 1.0） */
+	UFUNCTION(BlueprintPure, Category = "Menu|Loading")
+	float GetPreloadProgress() const { return PreloadProgress; }
+
+	/** 当前预加载阶段提示文案 */
+	UFUNCTION(BlueprintPure, Category = "Menu|Loading")
+	FText GetPreloadStatusText() const { return PreloadStatusText; }
+
+	/** 当前正在预加载的地图显示名称 */
+	UFUNCTION(BlueprintPure, Category = "Menu|Loading")
+	FText GetPendingPreloadMapName() const { return PendingPreloadMapDisplayName; }
+
 	/** 从战局返回主菜单入口（会清理暂停态） */
 	UFUNCTION(BlueprintCallable, Category = "Menu|Navigation", meta = (WorldContext = "WorldContextObject"))
 	void OpenMainMenuLevel(const UObject* WorldContextObject);
@@ -115,6 +138,14 @@ protected:
 	/** 初始化默认战区列表（保证无蓝图派生时开箱即用） */
 	void EnsureDefaultMapCatalog();
 
+	void StartAsyncLevelPreload(const FLSRaidMapInfo& MapInfo);
+	void HandlePreloadAssetFinished(const FName& PackageName, UPackage* LoadedPackage, EAsyncLoadingResult::Type Result);
+	void HandlePreloadProgressTick();
+	void FinishPreloadAndOpenLevel();
+
+	void HandlePreLoadMap(const FString& MapName);
+	void HandlePostLoadMap(UWorld* LoadedWorld);
+
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Menu|State")
 	int32 SelectedMapIndex = 0;
 
@@ -123,4 +154,19 @@ protected:
 
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Menu|State")
 	bool bHasPendingRaidSelection = false;
+
+	bool bIsPreloadingLevel = false;
+	float PreloadProgress = 0.0f;
+	FText PreloadStatusText;
+	FText PendingPreloadMapDisplayName;
+	FName PendingPreloadLevelPath = NAME_None;
+	TArray<FName> PreloadPackageNames;
+	int32 TotalPreloadPackages = 0;
+	int32 CompletedPreloadPackages = 0;
+	double PreloadStartTimeSeconds = 0.0;
+	FTimerHandle PreloadPollTimerHandle;
+
+	FDelegateHandle PreLoadMapDelegateHandle;
+	FDelegateHandle PostLoadMapDelegateHandle;
+	TSharedPtr<struct FLSLoadingScreenSharedState, ESPMode::ThreadSafe> ActiveLoadingScreenState;
 };

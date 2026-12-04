@@ -1,8 +1,11 @@
 #include "LSCameraComponent.h"
 #include "Core/LSDebugHelpers.h"
 #include "GameFramework/Character.h"
+#include "Components/MeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "GameFramework/SpringArmComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "LSMovementComponent.h"
 #include "Character/LSCharacterBase.h"
 
@@ -64,11 +67,23 @@ void ULSCameraComponent::BeginPlay()
 	SetCameraMode(CurrentMode);
 }
 
+void ULSCameraComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (bHasAppliedFadeState || bHardHiddenByCamera)
+	{
+		ApplyCharacterFadeState(1.0f, false);
+	}
+	CachedFadeMeshes.Reset();
+	CachedFadeMIDs.Reset();
+	Super::EndPlay(EndPlayReason);
+}
+
 void ULSCameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	UpdateCameraInterpolation(DeltaTime);
+	UpdateCharacterDistanceFade(DeltaTime);
 }
 
 void ULSCameraComponent::SetCameraMode(ELSCameraMode NewMode)
@@ -202,4 +217,197 @@ void ULSCameraComponent::AdjustCameraZoom(float ZoomDelta)
 			LS_SCREEN_DEBUG(54321, 1.5f, FColor::Yellow, FString::Printf(TEXT("🔭 [Camera] 臂长已调整: %.0f (范围: %.0f~%.0f)"), TargetArmLength, MinArmLength, MaxArmLength));
 		}
 	}
+}
+
+void ULSCameraComponent::TriggerHitFovPunch(float FovDelta)
+{
+	FieldOfView = FMath::Clamp(FieldOfView + FovDelta, 45.0f, 110.0f);
+}
+
+void ULSCameraComponent::RefreshFadeMaterialTargets()
+{
+	AActor* OwnerActor = GetOwner();
+	if (!OwnerActor)
+	{
+		return;
+	}
+
+	TArray<UMeshComponent*> CollectedMeshes;
+	auto CollectActorMeshes = [&CollectedMeshes](const AActor* TargetActor)
+	{
+		if (!IsValid(TargetActor))
+		{
+			return;
+		}
+		TInlineComponentArray<UMeshComponent*> ActorMeshes(TargetActor);
+		for (UMeshComponent* Mesh : ActorMeshes)
+		{
+			if (IsValid(Mesh) && (Mesh->IsA<USkeletalMeshComponent>() || Mesh->IsA<UStaticMeshComponent>()))
+			{
+				CollectedMeshes.Add(Mesh);
+			}
+		}
+	};
+
+	CollectActorMeshes(OwnerActor);
+
+	TArray<AActor*> AttachedActors;
+	OwnerActor->GetAttachedActors(AttachedActors, true, true);
+	for (const AActor* Attached : AttachedActors)
+	{
+		CollectActorMeshes(Attached);
+	}
+
+	// 计算轻量签名，避免武器切换或角色换装时缓存失效
+	int32 Signature = CollectedMeshes.Num();
+	for (const UMeshComponent* Mesh : CollectedMeshes)
+	{
+		Signature = HashCombine(Signature, GetTypeHash(Mesh));
+	}
+
+	bool bAllMeshesValid = (Signature == LastFadeMeshSignature) && (CachedFadeMeshes.Num() == CollectedMeshes.Num());
+	if (bAllMeshesValid)
+	{
+		for (const TWeakObjectPtr<UMeshComponent>& Ptr : CachedFadeMeshes)
+		{
+			if (!Ptr.IsValid())
+			{
+				bAllMeshesValid = false;
+				break;
+			}
+		}
+	}
+
+	if (bAllMeshesValid)
+	{
+		return;
+	}
+
+	// 切换武器前先恢复已卸下网格体的隐藏状态
+	if (bHardHiddenByCamera)
+	{
+		for (const TWeakObjectPtr<UMeshComponent>& Ptr : CachedFadeMeshes)
+		{
+			if (UMeshComponent* OldMesh = Ptr.Get())
+			{
+				if (!CollectedMeshes.Contains(OldMesh))
+				{
+					OldMesh->SetHiddenInGame(false);
+				}
+			}
+		}
+	}
+
+	LastFadeMeshSignature = Signature;
+	CachedFadeMeshes.Reset();
+	CachedFadeMIDs.Reset();
+
+	for (UMeshComponent* Mesh : CollectedMeshes)
+	{
+		CachedFadeMeshes.Add(Mesh);
+
+		if (CharacterFadeParamName == NAME_None)
+		{
+			continue;
+		}
+
+		const int32 NumMats = Mesh->GetNumMaterials();
+		for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+		{
+			if (!Mesh->GetMaterial(SlotIdx))
+			{
+				continue;
+			}
+
+			// CreateAndSetMaterialInstanceDynamic 若已是 MID 会直接复用，不会覆盖 LSCharacterBase 的受击闪白 MID
+			if (UMaterialInstanceDynamic* MID = Mesh->CreateAndSetMaterialInstanceDynamic(SlotIdx))
+			{
+				float ExistingVal = 1.0f;
+				if (MID->GetScalarParameterValue(FHashedMaterialParameterInfo(CharacterFadeParamName), ExistingVal))
+				{
+					CachedFadeMIDs.AddUnique(MID);
+				}
+			}
+		}
+	}
+}
+
+void ULSCameraComponent::ApplyCharacterFadeState(float InAlpha, bool bInHardHide)
+{
+	if (CharacterFadeParamName != NAME_None)
+	{
+		for (const TWeakObjectPtr<UMaterialInstanceDynamic>& MIDPtr : CachedFadeMIDs)
+		{
+			if (UMaterialInstanceDynamic* MID = MIDPtr.Get())
+			{
+				MID->SetScalarParameterValue(CharacterFadeParamName, InAlpha);
+			}
+		}
+	}
+
+	if (bInHardHide != bHardHiddenByCamera || !bHasAppliedFadeState)
+	{
+		for (const TWeakObjectPtr<UMeshComponent>& MeshPtr : CachedFadeMeshes)
+		{
+			if (UMeshComponent* Mesh = MeshPtr.Get())
+			{
+				Mesh->SetHiddenInGame(bInHardHide);
+			}
+		}
+		bHardHiddenByCamera = bInHardHide;
+	}
+
+	bHasAppliedFadeState = true;
+}
+
+void ULSCameraComponent::UpdateCharacterDistanceFade(float DeltaTime)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (!CachedOwnerCharacter.IsValid() && GetOwner())
+	{
+		CachedOwnerCharacter = Cast<ACharacter>(GetOwner());
+	}
+
+	if (!CachedOwnerCharacter.IsValid() || !CachedOwnerCharacter->IsLocallyControlled())
+	{
+		return;
+	}
+
+	if (!bEnableCharacterDistanceFade)
+	{
+		if (bHasAppliedFadeState && (CurrentFadeAlpha < 0.999f || bHardHiddenByCamera))
+		{
+			CurrentFadeAlpha = 1.0f;
+			ApplyCharacterFadeState(1.0f, false);
+		}
+		return;
+	}
+
+	const FVector AnchorLocation = CachedOwnerCharacter->GetActorLocation() + FVector(0.0f, 0.0f, FadeAnchorHeightOffset);
+	const float CameraToCharacterDist = FVector::Dist(GetComponentLocation(), AnchorLocation);
+
+	const float SafeStart = FMath::Max(FadeStartDistance, FadeEndDistance + 1.0f);
+	const float DesiredAlpha = FMath::Clamp((CameraToCharacterDist - FadeEndDistance) / (SafeStart - FadeEndDistance), 0.0f, 1.0f);
+
+	// 当仍处于正常远距视角且此前未触发过虚化时，无需提前构建动态材质实例
+	if (DesiredAlpha >= 0.999f && CurrentFadeAlpha >= 0.999f && !bHardHiddenByCamera && !bHasAppliedFadeState)
+	{
+		return;
+	}
+
+	RefreshFadeMaterialTargets();
+
+	const float EffectiveInterpSpeed = (DesiredAlpha < CurrentFadeAlpha) ? (FadeInterpSpeed * 1.4f) : FadeInterpSpeed;
+	CurrentFadeAlpha = FMath::FInterpTo(CurrentFadeAlpha, DesiredAlpha, DeltaTime, EffectiveInterpSpeed);
+	if (FMath::IsNearlyEqual(CurrentFadeAlpha, DesiredAlpha, 0.005f))
+	{
+		CurrentFadeAlpha = DesiredAlpha;
+	}
+
+	const bool bShouldHardHide = (CameraToCharacterDist <= HardHideDistance) || (CurrentFadeAlpha <= 0.03f);
+	ApplyCharacterFadeState(CurrentFadeAlpha, bShouldHardHide);
 }

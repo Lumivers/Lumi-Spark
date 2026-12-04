@@ -3,7 +3,14 @@
 #include "Weapon/LSWeaponComponent.h"
 #include "Weapon/LSThrowableComponent.h"
 #include "Core/LSEventBus.h"
+#include "Core/LSGameState.h"
 #include "Core/LSPlayerController.h"
+#include "Enemy/LSEnemyBase.h"
+#include "Enemy/LSEnemySpawner.h"
+#include "EngineUtils.h"
+#include "Extraction/ALSExtractionPoint.h"
+#include "Extraction/LSAmmoSupplyPoint.h"
+#include "Extraction/LSDefenseCore.h"
 #include "Kismet/GameplayStatics.h"
 #include "Character/LSCharacterBase.h"
 #include "Character/LSCameraComponent.h"
@@ -89,9 +96,10 @@ void ULSHUDWidget::NativeConstruct()
 		HitMarker_Image->SetRenderOpacity(0.0f);
 	}
 
-	// 自动配置或接管四向分体准星线条、撤离/交互 HUD、底部血条、双武器栏及菜单遮罩
+	// 自动配置或接管四向分体准星线条、撤离/交互 HUD、波次方位栏、底部血条、双武器栏及菜单遮罩
 	SetupCrosshairLines();
 	SetupExtractionHUD();
+	SetupObjectiveHUD();
 	SetupInteractHUD();
 	SetupCombatHUD();
 	SetupMenuOverlays();
@@ -127,6 +135,10 @@ void ULSHUDWidget::NativeDestruct()
 {
 	UnbindWeaponSlotListeners();
 
+	if (BoundCharacter)
+	{
+		BoundCharacter->OnCharacterHitFeedback.RemoveDynamic(this, &ULSHUDWidget::HandlePlayerHitFeedback);
+	}
 	if (CachedWeaponComp)
 	{
 		CachedWeaponComp->OnWeaponChanged.RemoveDynamic(this, &ULSHUDWidget::HandleWeaponChanged);
@@ -439,8 +451,10 @@ void ULSHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 	// 9. 更新所有存活的限量伤害跳字位置与渐隐
 	UpdateFloatingDamagePops(InDeltaTime);
 
-	// 10. 更新角色身侧弧形体力条与手雷预瞄高亮状态
+	// 10. 更新角色身侧弧形体力条、手雷预瞄高亮、波次方位 HUD 与玩家受击红晕/方位反馈
 	UpdateCharacterStaminaArc(InDeltaTime);
+	UpdateObjectiveTrackerHUD(InDeltaTime);
+	UpdatePlayerHitFeedback(InDeltaTime);
 	if (BoundThrowableComp)
 	{
 		const bool bAimingNow = BoundThrowableComp->IsAimingThrow();
@@ -728,6 +742,8 @@ int32 ULSHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Allotte
 		MaxLayer += 2;
 	}
 
+	MaxLayer = PaintPlayerHitFeedback(AllottedGeometry, OutDrawElements, MaxLayer);
+
 	return MaxLayer;
 }
 
@@ -902,6 +918,36 @@ void ULSHUDWidget::HideExtractionProgress()
 	}
 }
 
+static FString FormatDurationMMSS(float TotalSeconds)
+{
+	const int32 ClampedSec = FMath::Max(0, FMath::RoundToInt(TotalSeconds));
+	return FString::Printf(TEXT("%02d:%02d"), ClampedSec / 60, ClampedSec % 60);
+}
+
+static FString FormatDirectionalWaypoint(const FVector& ViewerLoc, float CameraYawDeg, const FVector& TargetLoc, const FString& Label, const FString& Suffix = FString())
+{
+	const FVector Delta = TargetLoc - ViewerLoc;
+	const float DistMeters = Delta.Size2D() * 0.01f;
+	const float TargetYaw = Delta.Rotation().Yaw;
+	const float RelYaw = FRotator::NormalizeAxis(TargetYaw - CameraYawDeg);
+
+	const TCHAR* Arrow = TEXT("↑");
+	if (RelYaw >= -22.5f && RelYaw <= 22.5f) Arrow = TEXT("↑");
+	else if (RelYaw > 22.5f && RelYaw <= 67.5f) Arrow = TEXT("↗");
+	else if (RelYaw > 67.5f && RelYaw <= 112.5f) Arrow = TEXT("→");
+	else if (RelYaw > 112.5f && RelYaw <= 157.5f) Arrow = TEXT("↘");
+	else if (RelYaw >= -67.5f && RelYaw < -22.5f) Arrow = TEXT("↖");
+	else if (RelYaw >= -112.5f && RelYaw < -67.5f) Arrow = TEXT("←");
+	else if (RelYaw >= -157.5f && RelYaw < -112.5f) Arrow = TEXT("↙");
+	else Arrow = TEXT("↓");
+
+	if (!Suffix.IsEmpty())
+	{
+		return FString::Printf(TEXT("%s %s %.0fm %s"), *Label, Arrow, DistMeters, *Suffix);
+	}
+	return FString::Printf(TEXT("%s %s %.0fm"), *Label, Arrow, DistMeters);
+}
+
 void ULSHUDWidget::ShowExtractionSuccess(const FLSRaidReport& Report)
 {
 	HideExtractionProgress();
@@ -920,21 +966,63 @@ void ULSHUDWidget::ShowExtractionSuccess(const FLSRaidReport& Report)
 		SetupMenuOverlays();
 	}
 
+	const FString DurationStr = FormatDurationMMSS(Report.RaidDurationSeconds);
+	const TCHAR* HazardName = TEXT("普通");
+	switch (Report.HazardLevel)
+	{
+	case ELSHazardDifficulty::Low:     HazardName = TEXT("简单"); break;
+	case ELSHazardDifficulty::Medium:  HazardName = TEXT("普通"); break;
+	case ELSHazardDifficulty::Hard:    HazardName = TEXT("困难"); break;
+	case ELSHazardDifficulty::Extreme: HazardName = TEXT("极难"); break;
+	}
+
+	FString Detail = FString::Printf(
+		TEXT("难度: %s   |   用时: %s   |   击杀: %d"),
+		HazardName, *DurationStr, Report.EnemiesKilled);
+	if (Report.ExtractedItemCount > 0 || Report.TotalExtractedValue > 0.0f)
+	{
+		Detail += FString::Printf(TEXT("\n额外战利品: %d 件   |   估值: %.0f 金币"),
+			Report.ExtractedItemCount, Report.TotalExtractedValue);
+	}
+
+	const ALSDefenseCore* ActiveCore = CachedDefenseCore.Get();
+	if (!ActiveCore)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			for (ALSDefenseCore* Core : TActorRange<ALSDefenseCore>(World))
+			{
+				if (IsValid(Core))
+				{
+					ActiveCore = Core;
+					break;
+				}
+			}
+		}
+	}
+
+	const bool bIsDefenseVictory = (ActiveCore != nullptr);
+	if (ActiveCore)
+	{
+		const int32 CorePct = FMath::RoundToInt(ActiveCore->GetHealthRatio() * 100.0f);
+		Detail += FString::Printf(TEXT("   |   核心剩余: %d%%"), CorePct);
+	}
+
 	if (ExtractionSuccessOverlay)
 	{
+		if (UBorder* Card = Cast<UBorder>(ExtractionSuccessOverlay->GetContent()))
+		{
+			if (UVerticalBox* VBox = Cast<UVerticalBox>(Card->GetContent()))
+			{
+				if (UTextBlock* TitleBlock = Cast<UTextBlock>(VBox->GetChildAt(0)))
+				{
+					TitleBlock->SetText(FText::FromString(
+						bIsDefenseVictory ? TEXT("防守成功 · VICTORY") : TEXT("撤离成功 · VICTORY")));
+				}
+			}
+		}
 		if (ExtractionSuccessDetailText)
 		{
-			const TCHAR* HazardName = TEXT("中等");
-			switch (Report.HazardLevel)
-			{
-			case ELSHazardDifficulty::Low:     HazardName = TEXT("低危"); break;
-			case ELSHazardDifficulty::Medium:  HazardName = TEXT("中等"); break;
-			case ELSHazardDifficulty::Hard:    HazardName = TEXT("困难"); break;
-			case ELSHazardDifficulty::Extreme: HazardName = TEXT("高危"); break;
-			}
-			const FString Detail = FString::Printf(
-				TEXT("战区等级: %s\n带出物资: %d 件   |   总估值: %.0f 金币"),
-				HazardName, Report.ExtractedItemCount, Report.TotalExtractedValue);
 			ExtractionSuccessDetailText->SetText(FText::FromString(Detail));
 		}
 		ExtractionSuccessOverlay->SetVisibility(ESlateVisibility::Visible);
@@ -948,8 +1036,9 @@ void ULSHUDWidget::ShowExtractionSuccess(const FLSRaidReport& Report)
 
 	if (ExtractionResultText)
 	{
-		const FString Msg = FString::Printf(TEXT("撤离成功  EXTRACTION COMPLETE\n带出物资: %d 件 | 总估值: %.0f"),
-			Report.ExtractedItemCount, Report.TotalExtractedValue);
+		const FString Msg = FString::Printf(TEXT("%s\n%s"),
+			bIsDefenseVictory ? TEXT("防守成功 · VICTORY") : TEXT("撤离成功 · VICTORY"),
+			*Detail);
 		ExtractionResultText->SetText(FText::FromString(Msg));
 		ExtractionResultText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
@@ -1096,9 +1185,15 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
     {
         BoundSkillComp->OnSkillCooldownChanged.RemoveDynamic(this, &ULSHUDWidget::HandleSkillCooldownChanged);
     }
+    if (BoundCharacter)
+    {
+        BoundCharacter->OnCharacterHitFeedback.RemoveDynamic(this, &ULSHUDWidget::HandlePlayerHitFeedback);
+    }
 
     BoundCharacter = NewCharacter;
     if (!BoundCharacter) return;
+
+    BoundCharacter->OnCharacterHitFeedback.AddDynamic(this, &ULSHUDWidget::HandlePlayerHitFeedback);
 
     // 重新绑定武器组件与双武器槽位
     CachedWeaponComp = BoundCharacter->GetWeaponComponent();
@@ -1156,11 +1251,23 @@ void ULSHUDWidget::BindToCharacter(ALSCharacterBase* NewCharacter)
 
 void ULSHUDWidget::HandleHealthChanged(float CurrentHealth, float MaxHealth, bool bIsDamage)
 {
+    const float PreviousHealth = CachedPlayerHealth;
     UpdatePlayerHealthBarDisplay(CurrentHealth, MaxHealth);
     OnHealthUpdated(CurrentHealth, MaxHealth);
     if (MaxHealth > 0.0f && (CurrentHealth / MaxHealth) > 0.2f)
     {
         OnLowHealthWarning(false);
+    }
+
+    // 兜底：仅当确实发生较明显实际掉血（过滤上限微小下调）且未刚被主受击通道触发过时，才补触发屏幕红闪与模型闪白
+    const float ActualLoss = PreviousHealth - CurrentHealth;
+    if (bIsDamage && ActualLoss >= 1.0f && TimeSinceLastPlayerHitFeedback >= 0.45f)
+    {
+        TriggerPlayerHitFeedback(FVector::ZeroVector, false, false, 0.40f);
+        if (BoundCharacter)
+        {
+            BoundCharacter->TriggerLocalHitFlash(false);
+        }
     }
 }
 
@@ -1229,6 +1336,16 @@ void ULSHUDWidget::NotifyRaidWiped()
 	if (!RaidWipeOverlay && bEnableEndGameAndPauseMenus)
 	{
 		SetupMenuOverlays();
+	}
+	if (RaidWipeDetailText)
+	{
+		if (const ALSGameState* GS = GetWorld() ? GetWorld()->GetGameState<ALSGameState>() : nullptr)
+		{
+			const FString DurationStr = FormatDurationMMSS(GS->GetElapsedRaidSeconds());
+			RaidWipeDetailText->SetText(FText::FromString(FString::Printf(
+				TEXT("本轮防守失败\n用时: %s   |   击杀: %d"),
+				*DurationStr, GS->GetTotalEnemiesKilled())));
+		}
 	}
 	if (RaidWipeOverlay)
 	{
@@ -1821,7 +1938,7 @@ void ULSHUDWidget::SetupCombatHUD()
 
 				UVerticalBox* GInfoCol = NewObject<UVerticalBox>(this);
 				UTextBlock* GName = NewObject<UTextBlock>(this);
-				GName->SetText(FText::FromString(TEXT("风涡聚怪雷")));
+				GName->SetText(FText::FromString(TEXT("聚怪手雷")));
 				GName->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.98f, 1.0f, 1.0f)));
 				FSlateFontInfo GNameFont = GName->GetFont();
 				GNameFont.Size = 13;
@@ -1869,7 +1986,7 @@ void ULSHUDWidget::SetupCombatHUD()
 
 			// 底部快捷键提示行
 			UTextBlock* HintText = NewObject<UTextBlock>(this);
-			HintText->SetText(FText::FromString(TEXT("[1 / 2] 切枪   ·   [R] 换弹   ·   [E] 风涡手雷   ·   [F] 交互   ·   [Esc] 菜单")));
+			HintText->SetText(FText::FromString(TEXT("[1 / 2] 切枪   ·   [R] 换弹   ·   [E] 手雷   ·   [F] 交互   ·   [Esc] 菜单")));
 			HintText->SetJustification(ETextJustify::Right);
 			HintText->SetColorAndOpacity(FSlateColor(FLinearColor(0.70f, 0.78f, 0.88f, 0.80f)));
 			FSlateFontInfo HintFont = HintText->GetFont();
@@ -1922,6 +2039,354 @@ void ULSHUDWidget::UpdatePlayerHealthBarDisplay(float CurrentHealth, float MaxHe
 		PlayerHealthValueText->SetColorAndOpacity(FSlateColor(bIsLow
 			? FLinearColor(1.0f, 0.35f, 0.35f, 1.0f)
 			: FLinearColor(0.96f, 0.98f, 1.0f, 1.0f)));
+	}
+}
+
+void ULSHUDWidget::SetupObjectiveHUD()
+{
+	if (!bEnableObjectiveTrackerHUD)
+	{
+		return;
+	}
+
+	UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(GetRootWidget());
+	if (!RootCanvas || ObjectivePanelContainer)
+	{
+		return;
+	}
+
+	ObjectivePanelContainer = NewObject<UBorder>(this, FName("Auto_Objective_Panel"));
+	if (!ObjectivePanelContainer)
+	{
+		return;
+	}
+
+	ObjectivePanelContainer->SetBrush(FSlateColorBrush(FLinearColor::White));
+	ObjectivePanelContainer->SetBrushColor(FLinearColor(0.04f, 0.06f, 0.09f, 0.78f));
+	ObjectivePanelContainer->SetPadding(FMargin(14.0f, 9.0f));
+	ObjectivePanelContainer->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+	UVerticalBox* VBox = NewObject<UVerticalBox>(this);
+
+	ObjectiveWaveText = NewObject<UTextBlock>(this, FName("Auto_Objective_WaveText"));
+	ObjectiveWaveText->SetText(FText::FromString(TEXT("加载波次中...")));
+	ObjectiveWaveText->SetColorAndOpacity(FSlateColor(FLinearColor(0.95f, 0.98f, 1.0f, 1.0f)));
+	ObjectiveWaveText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+	ObjectiveWaveText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+	FSlateFontInfo WaveFont = ObjectiveWaveText->GetFont();
+	WaveFont.Size = 14;
+	ObjectiveWaveText->SetFont(WaveFont);
+	if (UVerticalBoxSlot* WSlot = VBox->AddChildToVerticalBox(ObjectiveWaveText))
+	{
+		WSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
+	}
+
+	ObjectiveWaypointText = NewObject<UTextBlock>(this, FName("Auto_Objective_WaypointText"));
+	ObjectiveWaypointText->SetText(FText::FromString(TEXT("正在定位撤离点与补给箱...")));
+	ObjectiveWaypointText->SetColorAndOpacity(FSlateColor(FLinearColor(0.68f, 0.84f, 0.92f, 0.95f)));
+	ObjectiveWaypointText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+	ObjectiveWaypointText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+	FSlateFontInfo WayFont = ObjectiveWaypointText->GetFont();
+	WayFont.Size = 12;
+	ObjectiveWaypointText->SetFont(WayFont);
+	VBox->AddChildToVerticalBox(ObjectiveWaypointText);
+
+	ObjectiveCoreText = NewObject<UTextBlock>(this, FName("Auto_Objective_CoreText"));
+	ObjectiveCoreText->SetText(FText::FromString(TEXT("防守核心：--")));
+	ObjectiveCoreText->SetColorAndOpacity(FSlateColor(FLinearColor(0.42f, 0.95f, 0.82f, 1.0f)));
+	ObjectiveCoreText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+	ObjectiveCoreText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.85f));
+	FSlateFontInfo CoreFont = ObjectiveCoreText->GetFont();
+	CoreFont.Size = 12;
+	ObjectiveCoreText->SetFont(CoreFont);
+	ObjectiveCoreText->SetVisibility(ESlateVisibility::Collapsed);
+	if (UVerticalBoxSlot* CTextSlot = VBox->AddChildToVerticalBox(ObjectiveCoreText))
+	{
+		CTextSlot->SetPadding(FMargin(0.0f, 6.0f, 0.0f, 3.0f));
+	}
+
+	ObjectiveCoreHealthBar = NewObject<UProgressBar>(this, FName("Auto_Objective_CoreHealthBar"));
+	ObjectiveCoreHealthBar->SetPercent(1.0f);
+	ObjectiveCoreHealthBar->SetFillColorAndOpacity(FLinearColor(0.18f, 0.92f, 0.68f, 1.0f));
+	ObjectiveCoreHealthBar->SetVisibility(ESlateVisibility::Collapsed);
+	if (UVerticalBoxSlot* CBarSlot = VBox->AddChildToVerticalBox(ObjectiveCoreHealthBar))
+	{
+		CBarSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 2.0f));
+	}
+
+	ObjectivePanelContainer->SetContent(VBox);
+
+	if (UCanvasPanelSlot* PanelSlot = RootCanvas->AddChildToCanvas(ObjectivePanelContainer))
+	{
+		PanelSlot->SetAnchors(FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
+		PanelSlot->SetAlignment(FVector2D(0.0f, 0.0f));
+		PanelSlot->SetPosition(FVector2D(24.0f, 42.0f));
+		PanelSlot->SetAutoSize(true);
+		PanelSlot->SetZOrder(8);
+	}
+}
+
+void ULSHUDWidget::RefreshObjectiveActorCache()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	CachedSpawners.Reset();
+	for (ALSEnemySpawner* Spawner : TActorRange<ALSEnemySpawner>(World))
+	{
+		if (IsValid(Spawner)) CachedSpawners.Add(Spawner);
+	}
+
+	CachedExtractionPoints.Reset();
+	for (ALSExtractionPoint* Point : TActorRange<ALSExtractionPoint>(World))
+	{
+		if (IsValid(Point)) CachedExtractionPoints.Add(Point);
+	}
+
+	CachedSupplyPoints.Reset();
+	for (ALSAmmoSupplyPoint* Supply : TActorRange<ALSAmmoSupplyPoint>(World))
+	{
+		if (IsValid(Supply)) CachedSupplyPoints.Add(Supply);
+	}
+
+	CachedDefenseCore = nullptr;
+	for (ALSDefenseCore* Core : TActorRange<ALSDefenseCore>(World))
+	{
+		if (IsValid(Core))
+		{
+			CachedDefenseCore = Core;
+			break;
+		}
+	}
+
+	ObjectiveActorCacheAge = 0.0f;
+}
+
+void ULSHUDWidget::UpdateObjectiveTrackerHUD(float DeltaTime)
+{
+	if (!bEnableObjectiveTrackerHUD || !ObjectiveWaveText || !ObjectiveWaypointText)
+	{
+		return;
+	}
+
+	ObjectiveActorCacheAge += DeltaTime;
+	ObjectiveRefreshAccumulator += DeltaTime;
+	if (ObjectiveRefreshAccumulator < ObjectiveRefreshInterval)
+	{
+		return;
+	}
+	ObjectiveRefreshAccumulator = 0.0f;
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	if (ObjectiveActorCacheAge >= 2.0f || (CachedSpawners.IsEmpty() && CachedExtractionPoints.IsEmpty()))
+	{
+		RefreshObjectiveActorCache();
+	}
+
+	// 1. 统计波次进度与场上实时存活敌人
+	int32 TotalSpawners = 0;
+	int32 ClearedSpawners = 0;
+	int32 ActiveSpawners = 0;
+	int32 HighestWave = 0;
+	int32 HighestMaxWaves = 0;
+
+	for (const TWeakObjectPtr<ALSEnemySpawner>& Ptr : CachedSpawners)
+	{
+		if (const ALSEnemySpawner* Spawner = Ptr.Get())
+		{
+			TotalSpawners++;
+			if (Spawner->IsSpawnerCleared())
+			{
+				ClearedSpawners++;
+			}
+			else if (Spawner->IsSpawnerActive())
+			{
+				ActiveSpawners++;
+			}
+			HighestWave = FMath::Max(HighestWave, Spawner->GetCurrentWave());
+			HighestMaxWaves = FMath::Max(HighestMaxWaves, Spawner->GetMaxWaves());
+		}
+	}
+
+	int32 AliveEnemies = 0;
+	for (const ALSEnemyBase* Enemy : TActorRange<ALSEnemyBase>(World))
+	{
+		if (IsValid(Enemy) && !Enemy->IsDead())
+		{
+			AliveEnemies++;
+		}
+	}
+
+	const ALSGameState* GS = World->GetGameState<ALSGameState>();
+	const int32 TotalKills = GS ? GS->GetTotalEnemiesKilled() : 0;
+
+	if (TotalSpawners > 0)
+	{
+		const bool bAllCleared = (ClearedSpawners >= TotalSpawners);
+		if (bAllCleared && AliveEnemies == 0)
+		{
+			const FString ClearedStr = CachedDefenseCore.IsValid()
+				? FString::Printf(TEXT("✅ 全部波次已清空   |   总击杀: %d"), TotalKills)
+				: FString::Printf(TEXT("✅ 波次已清空 · 前往撤离点   |   总击杀: %d"), TotalKills);
+			ObjectiveWaveText->SetText(FText::FromString(ClearedStr));
+			ObjectiveWaveText->SetColorAndOpacity(FSlateColor(FLinearColor(0.35f, 1.0f, 0.65f, 1.0f)));
+		}
+		else if (ActiveSpawners > 0 || HighestWave > 0)
+		{
+			const FString WaveCapStr = (HighestMaxWaves > 0)
+				? FString::Printf(TEXT("%d / %d"), FMath::Max(1, HighestWave), HighestMaxWaves)
+				: FString::Printf(TEXT("第 %d 波"), FMath::Max(1, HighestWave));
+			ObjectiveWaveText->SetText(FText::FromString(FString::Printf(
+				TEXT("波次 %s   |   剩余敌人: %d   |   击杀: %d"),
+				*WaveCapStr, AliveEnemies, TotalKills)));
+			ObjectiveWaveText->SetColorAndOpacity(FSlateColor(AliveEnemies > 0
+				? FLinearColor(1.0f, 0.84f, 0.36f, 1.0f)
+				: FLinearColor(0.88f, 0.96f, 1.0f, 1.0f)));
+		}
+		else
+		{
+			ObjectiveWaveText->SetText(FText::FromString(FString::Printf(
+				TEXT("⏳ 靠近刷怪点触发波次   |   场上敌人: %d"), AliveEnemies)));
+			ObjectiveWaveText->SetColorAndOpacity(FSlateColor(FLinearColor(0.82f, 0.90f, 0.98f, 1.0f)));
+		}
+	}
+	else
+	{
+		ObjectiveWaveText->SetText(FText::FromString(FString::Printf(
+			TEXT("波次防守   |   剩余敌人: %d   |   击杀: %d"), AliveEnemies, TotalKills)));
+		ObjectiveWaveText->SetColorAndOpacity(FSlateColor(FLinearColor(0.92f, 0.96f, 1.0f, 1.0f)));
+	}
+
+	// 2. 撤离点与补给箱相对视角方位及米数指引
+	APawn* ViewerPawn = GetOwningPlayerPawn();
+	APlayerController* OwningPC = GetOwningPlayer();
+	if (!ViewerPawn || !OwningPC)
+	{
+		ObjectiveWaypointText->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+
+	const FVector ViewerLoc = ViewerPawn->GetActorLocation();
+	const float CamYaw = OwningPC->GetControlRotation().Yaw;
+
+	TArray<FString> WaypointParts;
+
+	bool bHasLockedExt = false;
+	const ALSExtractionPoint* NearestExt = nullptr;
+	float BestExtDistSq = MAX_flt;
+	for (const TWeakObjectPtr<ALSExtractionPoint>& Ptr : CachedExtractionPoints)
+	{
+		if (const ALSExtractionPoint* Ext = Ptr.Get())
+		{
+			if (!Ext->bIsActive)
+			{
+				bHasLockedExt = true;
+				continue;
+			}
+			const float D2 = FVector::DistSquared2D(ViewerLoc, Ext->GetActorLocation());
+			if (D2 < BestExtDistSq)
+			{
+				BestExtDistSq = D2;
+				NearestExt = Ext;
+			}
+		}
+	}
+
+	if (ObjectiveCoreText && ObjectiveCoreHealthBar)
+	{
+		if (const ALSDefenseCore* Core = CachedDefenseCore.Get())
+		{
+			const float Ratio = Core->GetHealthRatio();
+			const int32 CurrHP = FMath::Max(0, FMath::CeilToInt(Core->GetCurrentHealth()));
+			const int32 MaxHP = FMath::Max(1, FMath::CeilToInt(Core->GetMaxHealth()));
+			const int32 Pct = FMath::RoundToInt(Ratio * 100.0f);
+
+			FString CoreStatus = Core->IsDestroyed()
+				? FString::Printf(TEXT("%s：已摧毁 (0%%)"), *Core->GetCoreDisplayName().ToString())
+				: FString::Printf(TEXT("%s：%d / %d (%d%%)"), *Core->GetCoreDisplayName().ToString(), CurrHP, MaxHP, Pct);
+
+			if (!NearestExt && !Core->IsDestroyed())
+			{
+				CoreStatus += bHasLockedExt ? TEXT(" | 撤离：清场解锁") : TEXT(" | 清完所有波次获胜");
+			}
+
+			const FLinearColor BarColor = Core->IsDestroyed()
+				? FLinearColor(0.55f, 0.12f, 0.12f, 1.0f)
+				: (Ratio > 0.5f
+					? FLinearColor(0.18f, 0.92f, 0.68f, 1.0f)
+					: (Ratio > 0.25f ? FLinearColor(0.98f, 0.72f, 0.18f, 1.0f) : FLinearColor(0.95f, 0.22f, 0.22f, 1.0f)));
+
+			ObjectiveCoreText->SetText(FText::FromString(CoreStatus));
+			ObjectiveCoreText->SetColorAndOpacity(FSlateColor(BarColor));
+			ObjectiveCoreText->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+
+			ObjectiveCoreHealthBar->SetPercent(Ratio);
+			ObjectiveCoreHealthBar->SetFillColorAndOpacity(BarColor);
+			ObjectiveCoreHealthBar->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+		}
+		else
+		{
+			ObjectiveCoreText->SetVisibility(ESlateVisibility::Collapsed);
+			ObjectiveCoreHealthBar->SetVisibility(ESlateVisibility::Collapsed);
+		}
+	}
+
+	if (NearestExt)
+	{
+		if (BestExtDistSq <= FMath::Square(350.0f))
+		{
+			WaypointParts.Add(TEXT("撤离点 · 已到达区域"));
+		}
+		else
+		{
+			WaypointParts.Add(FormatDirectionalWaypoint(ViewerLoc, CamYaw, NearestExt->GetActorLocation(), TEXT("撤离点")));
+		}
+	}
+
+	const ALSAmmoSupplyPoint* NearestSupply = nullptr;
+	float BestSupplyDistSq = MAX_flt;
+	for (const TWeakObjectPtr<ALSAmmoSupplyPoint>& Ptr : CachedSupplyPoints)
+	{
+		if (const ALSAmmoSupplyPoint* Sup = Ptr.Get())
+		{
+			const float D2 = FVector::DistSquared2D(ViewerLoc, Sup->GetActorLocation());
+			if (D2 < BestSupplyDistSq)
+			{
+				BestSupplyDistSq = D2;
+				NearestSupply = Sup;
+			}
+		}
+	}
+	if (NearestSupply)
+	{
+		FString Suffix;
+		if (NearestSupply->IsDepleted())
+		{
+			Suffix = TEXT("(已耗尽)");
+		}
+		else if (!NearestSupply->IsAvailable())
+		{
+			Suffix = FString::Printf(TEXT("(冷却%ds)"), FMath::Max(1, FMath::CeilToInt(NearestSupply->GetRemainingCooldown())));
+		}
+		WaypointParts.Add(FormatDirectionalWaypoint(ViewerLoc, CamYaw, NearestSupply->GetActorLocation(), TEXT("弹药箱"), Suffix));
+	}
+
+	if (WaypointParts.IsEmpty())
+	{
+		ObjectiveWaypointText->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	else
+	{
+		ObjectiveWaypointText->SetText(FText::FromString(FString::Join(WaypointParts, TEXT("   ·   "))));
+		ObjectiveWaypointText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
 
@@ -2397,9 +2862,9 @@ void ULSHUDWidget::SetupMenuOverlays()
 		TArray<UButton*> Buttons;
 		ExtractionSuccessOverlay = BuildModalMenuOverlay(
 			FName("Auto_Overlay_ExtractionSuccess"),
-			FText::FromString(TEXT("撤离成功 · EXTRACTION COMPLETE")),
+			FText::FromString(TEXT("撤离成功 · VICTORY")),
 			FLinearColor(0.35f, 1.0f, 0.65f, 1.0f),
-			FText::FromString(TEXT("已成功携带战利品返回基地")),
+			FText::FromString(TEXT("本局挑战已完成")),
 			ExtractionSuccessDetailText,
 			Specs,
 			Buttons);
@@ -2418,9 +2883,9 @@ void ULSHUDWidget::SetupMenuOverlays()
 		TArray<UButton*> Buttons;
 		RaidWipeOverlay = BuildModalMenuOverlay(
 			FName("Auto_Overlay_RaidWipe"),
-			FText::FromString(TEXT("全队阵亡 · KILLED IN ACTION")),
+			FText::FromString(TEXT("挑战失败 · GAME OVER")),
 			FLinearColor(1.0f, 0.30f, 0.28f, 1.0f),
-			FText::FromString(TEXT("撤离行动失败，背包未进安全箱的物资已遗失")),
+			FText::FromString(TEXT("点击重新开始或返回主菜单")),
 			RaidWipeDetailText,
 			Specs,
 			Buttons);
@@ -2442,7 +2907,7 @@ void ULSHUDWidget::SetupMenuOverlays()
 			FName("Auto_Overlay_PauseMenu"),
 			FText::FromString(TEXT("游戏暂停 · PAUSED")),
 			FLinearColor(0.90f, 0.95f, 1.0f, 1.0f),
-			FText::FromString(TEXT("按 [Esc] 返回战场")),
+			FText::FromString(TEXT("按 [Esc] 继续游戏")),
 			PauseMenuDetailText,
 			Specs,
 			Buttons);
@@ -2496,4 +2961,257 @@ void ULSHUDWidget::HandleQuitMenuClicked()
 	{
 		PC->QuitGameToDesktop();
 	}
+}
+
+void ULSHUDWidget::HandlePlayerHitFeedback(FVector DamageOrigin, bool bHasDamageOrigin, bool bShieldAbsorbedOnly, float Intensity)
+{
+	TriggerPlayerHitFeedback(DamageOrigin, bHasDamageOrigin, bShieldAbsorbedOnly, Intensity);
+}
+
+void ULSHUDWidget::TriggerPlayerHitFeedback(const FVector& DamageOrigin, bool bHasDamageOrigin, bool bShieldAbsorbedOnly, float Intensity)
+{
+	if (!bEnablePlayerHitFeedbackHUD)
+	{
+		return;
+	}
+
+	TimeSinceLastPlayerHitFeedback = 0.0f;
+	const float ClampedIntensity = FMath::Clamp(Intensity, 0.25f, 1.0f);
+
+	HitVignetteTimeRemaining = FMath::Max(0.05f, HitVignetteDuration);
+	HitVignettePeakAlpha = FMath::Max(HitVignettePeakAlpha, HitVignetteMaxAlpha * (0.55f + 0.45f * ClampedIntensity));
+	ActiveHitVignetteColor = bShieldAbsorbedOnly ? ShieldHitVignetteColor : HealthHitVignetteColor;
+
+	if (bHasDamageOrigin)
+	{
+		const int32 MaxCount = FMath::Max(1, MaxDirectionalHitEntries);
+		if (ActiveDirectionalHits.Num() >= MaxCount)
+		{
+			ActiveDirectionalHits.RemoveAt(0);
+		}
+
+		FLSHUDDirectionalHitEntry Entry;
+		Entry.WorldOrigin = DamageOrigin;
+		Entry.TotalDuration = FMath::Max(0.15f, DirectionalHitDuration);
+		Entry.TimeRemaining = Entry.TotalDuration;
+		Entry.Intensity = ClampedIntensity;
+		Entry.bShieldOnly = bShieldAbsorbedOnly;
+		ActiveDirectionalHits.Add(Entry);
+	}
+}
+
+void ULSHUDWidget::UpdatePlayerHitFeedback(float DeltaTime)
+{
+	TimeSinceLastPlayerHitFeedback += DeltaTime;
+	LowHealthPulseTime += DeltaTime;
+
+	if (HitVignetteTimeRemaining > 0.0f)
+	{
+		HitVignetteTimeRemaining = FMath::Max(0.0f, HitVignetteTimeRemaining - DeltaTime);
+		if (HitVignetteTimeRemaining <= KINDA_SMALL_NUMBER)
+		{
+			HitVignettePeakAlpha = 0.0f;
+		}
+	}
+
+	for (int32 i = ActiveDirectionalHits.Num() - 1; i >= 0; --i)
+	{
+		ActiveDirectionalHits[i].TimeRemaining -= DeltaTime;
+		if (ActiveDirectionalHits[i].TimeRemaining <= 0.0f)
+		{
+			ActiveDirectionalHits.RemoveAt(i);
+		}
+	}
+}
+
+int32 ULSHUDWidget::PaintPlayerHitFeedback(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 MaxLayer) const
+{
+	if (!bEnablePlayerHitFeedbackHUD)
+	{
+		return MaxLayer;
+	}
+
+	const FVector2f ViewSize = AllottedGeometry.GetLocalSize();
+	if (ViewSize.X < 16.0f || ViewSize.Y < 16.0f)
+	{
+		return MaxLayer;
+	}
+
+	static const FSlateColorBrush SolidWhiteBrush(FLinearColor::White);
+	int32 NextLayer = MaxLayer;
+
+	auto DrawFeatheredEdgeVignette = [&](const FLinearColor& BaseColor, float PeakAlpha)
+	{
+		if (PeakAlpha <= 0.005f)
+		{
+			return;
+		}
+
+		static constexpr float DepthFracs[4] = { 0.16f, 0.36f, 0.64f, 1.00f };
+		static constexpr float LayerAlphas[4] = { 0.48f, 0.28f, 0.14f, 0.06f };
+		const float MaxDepth = FMath::Clamp(HitVignetteEdgeDepthPx, 20.0f, FMath::Min(ViewSize.X, ViewSize.Y) * 0.45f);
+
+		++NextLayer;
+		for (int32 Step = 0; Step < 4; ++Step)
+		{
+			const float Depth = MaxDepth * DepthFracs[Step];
+			const float SideHeight = FMath::Max(0.0f, ViewSize.Y - 2.0f * Depth);
+			FLinearColor Tint = BaseColor;
+			Tint.A *= PeakAlpha * LayerAlphas[Step];
+
+			// 上边与下边整宽柔和条带
+			FSlateDrawElement::MakeBox(
+				OutDrawElements,
+				NextLayer,
+				AllottedGeometry.ToPaintGeometry(FVector2f(ViewSize.X, Depth), FSlateLayoutTransform(FVector2f(0.0f, 0.0f))),
+				&SolidWhiteBrush,
+				ESlateDrawEffect::None,
+				Tint
+			);
+			FSlateDrawElement::MakeBox(
+				OutDrawElements,
+				NextLayer,
+				AllottedGeometry.ToPaintGeometry(FVector2f(ViewSize.X, Depth), FSlateLayoutTransform(FVector2f(0.0f, ViewSize.Y - Depth))),
+				&SolidWhiteBrush,
+				ESlateDrawEffect::None,
+				Tint
+			);
+
+			// 左右两条扣除上下角重叠区间，避免四角亮度翻倍出现硬接缝
+			if (SideHeight > 0.5f)
+			{
+				FSlateDrawElement::MakeBox(
+					OutDrawElements,
+					NextLayer,
+					AllottedGeometry.ToPaintGeometry(FVector2f(Depth, SideHeight), FSlateLayoutTransform(FVector2f(0.0f, Depth))),
+					&SolidWhiteBrush,
+					ESlateDrawEffect::None,
+					Tint
+				);
+				FSlateDrawElement::MakeBox(
+					OutDrawElements,
+					NextLayer,
+					AllottedGeometry.ToPaintGeometry(FVector2f(Depth, SideHeight), FSlateLayoutTransform(FVector2f(ViewSize.X - Depth, Depth))),
+					&SolidWhiteBrush,
+					ESlateDrawEffect::None,
+					Tint
+				);
+			}
+		}
+	};
+
+	// 1. 低血量呼吸边缘警报
+	const float HealthRatio = (CachedPlayerMaxHealth > 0.0f) ? FMath::Clamp(CachedPlayerHealth / CachedPlayerMaxHealth, 0.0f, 1.0f) : 1.0f;
+	if (BoundCharacter && !BoundCharacter->IsDead() && HealthRatio > 0.0f && HealthRatio <= LowHealthEdgePulseThreshold)
+	{
+		const float Severity = 1.0f - FMath::Clamp(HealthRatio / FMath::Max(0.01f, LowHealthEdgePulseThreshold), 0.0f, 1.0f);
+		const float PulseWave = 0.55f + 0.45f * (0.5f + 0.5f * FMath::Sin(LowHealthPulseTime * 5.0f));
+		const float LowHpAlpha = LowHealthEdgePulseMaxAlpha * (0.45f + 0.55f * Severity) * PulseWave;
+		DrawFeatheredEdgeVignette(HealthHitVignetteColor, LowHpAlpha);
+	}
+
+	// 2. 瞬时受击红晕（纯护盾吸伤则显示冰青高光脉冲）
+	if (HitVignetteTimeRemaining > 0.0f && HitVignetteDuration > KINDA_SMALL_NUMBER && HitVignettePeakAlpha > 0.005f)
+	{
+		const float Ratio = FMath::Clamp(HitVignetteTimeRemaining / HitVignetteDuration, 0.0f, 1.0f);
+		const float InstantAlpha = HitVignettePeakAlpha * FMath::Pow(Ratio, 1.4f);
+		DrawFeatheredEdgeVignette(ActiveHitVignetteColor, InstantAlpha);
+	}
+
+	// 3. 准星外围受击方向弧形提示（指向攻击者相对摄像机的方位）
+	if (!ActiveDirectionalHits.IsEmpty())
+	{
+		FVector CamLoc = FVector::ZeroVector;
+		FRotator CamRot = FRotator::ZeroRotator;
+		bool bHasCameraView = false;
+
+		if (APlayerController* PC = GetOwningPlayer())
+		{
+			if (PC->PlayerCameraManager)
+			{
+				PC->PlayerCameraManager->GetCameraViewPoint(CamLoc, CamRot);
+				bHasCameraView = true;
+			}
+		}
+		if (!bHasCameraView && BoundCharacter)
+		{
+			CamLoc = BoundCharacter->GetActorLocation();
+			CamRot = BoundCharacter->GetViewRotation();
+			bHasCameraView = true;
+		}
+
+		if (bHasCameraView)
+		{
+			const FVector2D CamFwd2D = FVector2D(CamRot.Vector()).GetSafeNormal();
+			const FVector2D CamRight2D = FVector2D(FRotationMatrix(CamRot).GetScaledAxis(EAxis::Y)).GetSafeNormal();
+			const FVector2f Center = ViewSize * 0.5f;
+			const float Radius = FMath::Max(32.0f, DirectionalHitArcRadius);
+			const float HalfSpanRad = FMath::DegreesToRadians(FMath::Clamp(DirectionalHitArcHalfSpanDeg, 6.0f, 60.0f));
+
+			++NextLayer;
+			for (const FLSHUDDirectionalHitEntry& Entry : ActiveDirectionalHits)
+			{
+				FVector2D Delta2D(Entry.WorldOrigin.X - CamLoc.X, Entry.WorldOrigin.Y - CamLoc.Y);
+				if (!Delta2D.Normalize(1.0f))
+				{
+					continue;
+				}
+
+				const float FwdDot = FVector2D::DotProduct(CamFwd2D, Delta2D);
+				const float RightDot = FVector2D::DotProduct(CamRight2D, Delta2D);
+				const float CenterAngleRad = FMath::Atan2(-FwdDot, RightDot);
+				const float LifeAlpha = (Entry.TotalDuration > KINDA_SMALL_NUMBER)
+					? FMath::Clamp(Entry.TimeRemaining / Entry.TotalDuration, 0.0f, 1.0f)
+					: 0.0f;
+
+				FLinearColor ArcCol = Entry.bShieldOnly ? ShieldHitVignetteColor : DirectionalHitColor;
+				ArcCol.A *= FMath::Sqrt(LifeAlpha) * (0.65f + 0.35f * Entry.Intensity);
+
+				constexpr int32 ArcSteps = 10;
+				TArray<FVector2f> ArcPoints;
+				ArcPoints.Reserve(ArcSteps + 1);
+				for (int32 i = 0; i <= ArcSteps; ++i)
+				{
+					const float T = static_cast<float>(i) / static_cast<float>(ArcSteps);
+					const float Angle = FMath::Lerp(CenterAngleRad - HalfSpanRad, CenterAngleRad + HalfSpanRad, T);
+					ArcPoints.Emplace(Center.X + FMath::Cos(Angle) * Radius, Center.Y + FMath::Sin(Angle) * Radius);
+				}
+
+				// 外圈柔红描边 + 内圈高对比核心线条
+				FSlateDrawElement::MakeLines(
+					OutDrawElements,
+					NextLayer,
+					AllottedGeometry.ToPaintGeometry(),
+					ArcPoints,
+					ESlateDrawEffect::None,
+					ArcCol,
+					true,
+					DirectionalHitArcThickness
+				);
+
+				// 方向尖角指示（提示精确来袭方向）
+				const float NotchHalfRad = HalfSpanRad * 0.28f;
+				const float TipRadius = Radius + 11.0f;
+				TArray<FVector2f> ChevronPoints;
+				ChevronPoints.Reserve(3);
+				ChevronPoints.Emplace(Center.X + FMath::Cos(CenterAngleRad - NotchHalfRad) * Radius, Center.Y + FMath::Sin(CenterAngleRad - NotchHalfRad) * Radius);
+				ChevronPoints.Emplace(Center.X + FMath::Cos(CenterAngleRad) * TipRadius, Center.Y + FMath::Sin(CenterAngleRad) * TipRadius);
+				ChevronPoints.Emplace(Center.X + FMath::Cos(CenterAngleRad + NotchHalfRad) * Radius, Center.Y + FMath::Sin(CenterAngleRad + NotchHalfRad) * Radius);
+
+				FSlateDrawElement::MakeLines(
+					OutDrawElements,
+					NextLayer + 1,
+					AllottedGeometry.ToPaintGeometry(),
+					MoveTemp(ChevronPoints),
+					ESlateDrawEffect::None,
+					ArcCol,
+					true,
+					FMath::Max(2.0f, DirectionalHitArcThickness * 0.8f)
+				);
+			}
+			++NextLayer;
+		}
+	}
+
+	return NextLayer;
 }

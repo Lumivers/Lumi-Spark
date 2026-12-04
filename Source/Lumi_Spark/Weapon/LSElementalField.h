@@ -47,6 +47,7 @@ protected:
 
 	void ConfigureFieldState();
 	void SpawnFieldNiagaraIfConfigured();
+	UNiagaraSystem* GetEffectiveFieldNiagaraSystem() const;
 	void ApplyFieldTickDamageAndElement(AActor* Victim, float DamageAmount);
 
 	FColor GetFieldDebugColor() const;
@@ -71,6 +72,10 @@ protected:
 	/** 自定义领域 Niagara 粒子特效槽位（配置后自动生成并附着于领域中心，且关闭调试圆圈） */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Field|Effects")
 	TObjectPtr<UNiagaraSystem> FieldNiagaraSystem = nullptr;
+
+	/** 风旋领域（Element.Anemo）默认 Niagara 特效（避免误套用到火/冰/水/雷领域） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Field|Effects")
+	TObjectPtr<UNiagaraSystem> AnemoFieldNiagaraSystem = nullptr;
 
 	/** 火海单次 DoT 伤害 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Field|Pyro")

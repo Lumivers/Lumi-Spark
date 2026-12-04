@@ -122,6 +122,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, CateGory = "Grenade|Effects")
     TObjectPtr<USoundBase> BounceSound;
 
+    /** 是否绘制手雷爆炸半径与防穿墙射线调试线框（默认关闭，仅调试排查时开启） */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Grenade|Debug")
+    bool bEnableExplosionDebugDraw = false;
+
     // ─── 物理碰撞事件绑定 ───
     UFUNCTION()
     virtual void OnProjectileHit(UPrimitiveComponent* HitComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit);

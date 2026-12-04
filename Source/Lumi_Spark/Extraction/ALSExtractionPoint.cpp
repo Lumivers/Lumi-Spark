@@ -9,6 +9,7 @@
 #include "Core/LSEventBus.h"
 #include "Core/Lumi_SparkGameMode.h"
 #include "Core/LSGameInstance.h"
+#include "Core/LSGameState.h"
 #include "Character/LSCharacterBase.h"
 #include "Enemy/LSEnemyBase.h"
 #include "Extraction/ULSCorrosionComponent.h"
@@ -16,6 +17,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundAttenuation.h"
 #include "EngineUtils.h"
+#include "Enemy/LSEnemySpawner.h"
 
 ALSExtractionPoint::ALSExtractionPoint()
 {
@@ -53,6 +55,12 @@ ALSExtractionPoint::ALSExtractionPoint()
 	ZoneLabelText->SetText(FText::FromString(TEXT("EXTRACTION ZONE")));
 
 	ExtractionPointName = FText::FromString(TEXT("紧急避难穿梭井"));
+
+	static ConstructorHelpers::FObjectFinder<USoundAttenuation> DefaultAttenuationFinder(TEXT("/Game/Audio/AttenuationPresets/ATT_Default"));
+	if (DefaultAttenuationFinder.Succeeded())
+	{
+		ExtractionSoundAttenuation = DefaultAttenuationFinder.Object;
+	}
 }
 
 void ALSExtractionPoint::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -83,6 +91,32 @@ void ALSExtractionPoint::BeginPlay()
 		}
 
 		RefreshAliveEnemyPenalty(false);
+
+		if (bUnlockAfterAllSpawnersCleared)
+		{
+			bool bHasPendingSpawner = false;
+			if (UWorld* World = GetWorld())
+			{
+				for (ALSEnemySpawner* Spawner : TActorRange<ALSEnemySpawner>(World))
+				{
+					if (!IsValid(Spawner))
+					{
+						continue;
+					}
+					Spawner->OnAllWavesCleared.AddDynamic(this, &ALSExtractionPoint::HandleSpawnerAllWavesCleared);
+					if (!Spawner->IsSpawnerCleared())
+					{
+						bHasPendingSpawner = true;
+					}
+				}
+			}
+
+			if (bHasPendingSpawner)
+			{
+				bIsActive = false;
+				OnRep_IsActive();
+			}
+		}
 	}
 
 	UpdateZoneVisualState();
@@ -241,6 +275,30 @@ void ALSExtractionPoint::HandleGlobalEnemyKilled(AActor* Victim, AActor* Killer)
 
 	const ALSEnemyBase* KilledEnemy = Cast<ALSEnemyBase>(Victim);
 	RefreshAliveEnemyPenalty(!ExtractingPlayers.IsEmpty(), KilledEnemy);
+}
+
+void ALSExtractionPoint::HandleSpawnerAllWavesCleared(ALSEnemySpawner* ClearedSpawner)
+{
+	if (!HasAuthority() || !bUnlockAfterAllSpawnersCleared || bIsActive)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	for (ALSEnemySpawner* Spawner : TActorRange<ALSEnemySpawner>(World))
+	{
+		if (IsValid(Spawner) && !Spawner->IsSpawnerCleared())
+		{
+			return;
+		}
+	}
+
+	SetExtractionActive(true, FText::FromString(TEXT("全部波次已肃清，撤离点已解锁！")));
 }
 
 ALSPlayerController* ALSExtractionPoint::GetPlayerControllerFromActor(AActor* Actor)
@@ -425,7 +483,7 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 		AllLoot.Append(Backpack->SecureBoxSlots);
 	}
 
-	// 2. 构建权威战报（若由主菜单选关进入，则按玩家选择的威胁等级记录）
+	// 2. 构建权威战报（同步行动耗时、消灭敌人数，若由主菜单选关进入则按玩家所选威胁评级记录）
 	FLSRaidReport Report;
 	Report.Status = ELSExtractionStatus::Extracted;
 	Report.HazardLevel = ZoneHazard;
@@ -437,6 +495,15 @@ void ALSExtractionPoint::CompleteExtractionForPlayer(ALSPlayerController* PC)
 			{
 				Report.HazardLevel = GI->GetSelectedHazard();
 			}
+		}
+		if (const ALSGameState* GS = World->GetGameState<ALSGameState>())
+		{
+			Report.RaidDurationSeconds = GS->GetElapsedRaidSeconds();
+			Report.EnemiesKilled = GS->GetTotalEnemiesKilled();
+		}
+		else
+		{
+			Report.RaidDurationSeconds = static_cast<float>(World->GetTimeSeconds());
 		}
 	}
 	Report.TotalExtractedValue = TotalValue;

@@ -143,6 +143,10 @@ struct LUMI_SPARK_API FLSRaidReport
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RaidReport")
 	float RaidDurationSeconds = 0.0f;
 
+	// 本局累计消灭敌人数
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RaidReport")
+	int32 EnemiesKilled = 0;
+
 	// 成功带出的物资总估值（金币）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RaidReport")
 	float TotalExtractedValue = 0.0f;

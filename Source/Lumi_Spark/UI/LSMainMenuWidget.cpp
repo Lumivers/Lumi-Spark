@@ -7,6 +7,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/ProgressBar.h"
 #include "Components/ScrollBox.h"
 #include "Components/ScrollBoxSlot.h"
 #include "Components/SizeBox.h"
@@ -189,6 +190,7 @@ void ULSMainMenuWidget::BuildMenuWidgetTree()
 	PageSwitcher = WidgetTree->ConstructWidget<UWidgetSwitcher>(UWidgetSwitcher::StaticClass(), TEXT("MenuPageSwitcher"));
 	PageSwitcher->AddChild(BuildTitlePage());
 	PageSwitcher->AddChild(BuildLevelSelectPage());
+	PageSwitcher->AddChild(BuildLoadingPage());
 
 	if (UCanvasPanelSlot* SwitchSlot = RootCanvas->AddChildToCanvas(PageSwitcher))
 	{
@@ -209,7 +211,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 
 	UVerticalBox* VBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
 
-	UTextBlock* Eyebrow = CreateTextBlock(FText::FromString(TEXT("PROJECT // LUMI SPARK · EXTRACTION PROTOTYPE")), 12, LSMenuColors::AccentCyan);
+	UTextBlock* Eyebrow = CreateTextBlock(FText::FromString(TEXT("LUMI SPARK · UE5 PROTOTYPE")), 12, LSMenuColors::AccentCyan);
 	Eyebrow->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(Eyebrow))
 	{
@@ -217,7 +219,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 10.0f));
 	}
 
-	UTextBlock* MainTitle = CreateTextBlock(FText::FromString(TEXT("LUMI SPARK  ·  孤星蚀光")), 40, LSMenuColors::TextPrimary);
+	UTextBlock* MainTitle = CreateTextBlock(FText::FromString(TEXT("LUMI SPARK")), 40, LSMenuColors::TextPrimary);
 	MainTitle->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(MainTitle))
 	{
@@ -225,7 +227,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
 	}
 
-	UTextBlock* SubTitle = CreateTextBlock(FText::FromString(TEXT("第三人称元素反应搜打撤 · Win64 独立可执行版")), 16, LSMenuColors::TextSecondary);
+	UTextBlock* SubTitle = CreateTextBlock(FText::FromString(TEXT("第三人称射击 · 波次防守与元素反应原型")), 16, LSMenuColors::TextSecondary);
 	SubTitle->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(SubTitle))
 	{
@@ -235,7 +237,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 
 	USizeBox* StartBtnSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
 	StartBtnSize->SetWidthOverride(320.0f);
-	UButton* StartBtn = CreateActionButton(FName("Btn_TitleStart"), FText::FromString(TEXT("开始行动 · 选择战区")), LSMenuColors::ActionTeal, 18, FMargin(28.0f, 14.0f));
+	UButton* StartBtn = CreateActionButton(FName("Btn_TitleStart"), FText::FromString(TEXT("开始游戏")), LSMenuColors::ActionTeal, 18, FMargin(28.0f, 14.0f));
 	StartBtn->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleStartButtonClicked);
 	StartBtnSize->SetContent(StartBtn);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(StartBtnSize))
@@ -256,7 +258,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 	}
 
 	UTextBlock* FooterHint = CreateTextBlock(
-		FText::FromString(TEXT("提示：进入战区选择后可查看操作说明并设置威胁评级")),
+		FText::FromString(TEXT("可在选关界面切换地图与难度，并查看基础按键说明")),
 		12,
 		LSMenuColors::TextMuted);
 	FooterHint->SetJustification(ETextJustify::Center);
@@ -289,7 +291,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 
 	// 顶部页眉
 	UHorizontalBox* HeaderRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
-	UTextBlock* PageTitle = CreateTextBlock(FText::FromString(TEXT("战区调度终端  ·  STAGE & HAZARD SELECT")), 22, LSMenuColors::TextPrimary);
+	UTextBlock* PageTitle = CreateTextBlock(FText::FromString(TEXT("选择关卡")), 22, LSMenuColors::TextPrimary);
 	if (UHorizontalBoxSlot* S = HeaderRow->AddChildToHorizontalBox(PageTitle))
 	{
 		S->SetVerticalAlignment(VAlign_Center);
@@ -322,7 +324,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 	LeftCard->SetPadding(FMargin(14.0f, 14.0f));
 
 	UVerticalBox* LeftVBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-	UTextBlock* ListHeader = CreateTextBlock(FText::FromString(TEXT("可选行动区域")), 13, LSMenuColors::AccentCyan);
+	UTextBlock* ListHeader = CreateTextBlock(FText::FromString(TEXT("可选地图")), 13, LSMenuColors::AccentCyan);
 	if (UVerticalBoxSlot* S = LeftVBox->AddChildToVerticalBox(ListHeader))
 	{
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
@@ -350,13 +352,13 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 
 	UVerticalBox* RightVBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
 
-	DetailRegionCodeText = CreateTextBlock(FText::FromString(TEXT("REGION 01")), 12, LSMenuColors::AccentCyan);
+	DetailRegionCodeText = CreateTextBlock(FText::FromString(TEXT("MAP 01")), 12, LSMenuColors::AccentCyan);
 	if (UVerticalBoxSlot* S = RightVBox->AddChildToVerticalBox(DetailRegionCodeText))
 	{
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
 	}
 
-	DetailTitleText = CreateTextBlock(FText::FromString(TEXT("战区名称")), 24, LSMenuColors::TextPrimary);
+	DetailTitleText = CreateTextBlock(FText::FromString(TEXT("地图名称")), 24, LSMenuColors::TextPrimary);
 	if (UVerticalBoxSlot* S = RightVBox->AddChildToVerticalBox(DetailTitleText))
 	{
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 10.0f));
@@ -368,7 +370,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 18.0f));
 	}
 
-	UTextBlock* HazardHeader = CreateTextBlock(FText::FromString(TEXT("威胁评级 · HAZARD DIFFICULTY")), 13, LSMenuColors::AccentCyan);
+	UTextBlock* HazardHeader = CreateTextBlock(FText::FromString(TEXT("难度选择")), 13, LSMenuColors::AccentCyan);
 	if (UVerticalBoxSlot* S = RightVBox->AddChildToVerticalBox(HazardHeader))
 	{
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
@@ -381,7 +383,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 		ELSHazardDifficulty::Hard,
 		ELSHazardDifficulty::Extreme
 	};
-	static const TCHAR* HazardShortLabels[4] = { TEXT("低危"), TEXT("中等"), TEXT("困难"), TEXT("高危") };
+	static const TCHAR* HazardShortLabels[4] = { TEXT("简单"), TEXT("普通"), TEXT("困难"), TEXT("极难") };
 
 	HazardButtons.Reset();
 	for (int32 i = 0; i < 4; ++i)
@@ -423,7 +425,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 	ControlsCard->SetBrushColor(FLinearColor(0.025f, 0.035f, 0.055f, 0.90f));
 	ControlsCard->SetPadding(FMargin(14.0f, 10.0f));
 	UTextBlock* ControlsText = CreateTextBlock(
-		FText::FromString(TEXT("当前实装操作：\nWASD 移动 · Shift 疾跑 · Space 跳跃 · Ctrl 下蹲\n左键射击 · 右键瞄准 · 1/2 冰火切枪 · R 换弹 · E / G 聚怪手雷 · F 补给/交互 · Esc 暂停")),
+		FText::FromString(TEXT("操作说明：\nWASD 移动 · Shift 冲刺 · Space 跳跃 · Ctrl 下蹲\n左键射击 · 右键瞄准 · 1/2 切枪 · R 换弹 · E / G 投掷手雷 · F 补给/交互 · Esc 暂停")),
 		12,
 		LSMenuColors::TextSecondary,
 		true);
@@ -441,7 +443,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 
 	// 底部操作按钮行
 	UHorizontalBox* FooterRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
-	UButton* BackBtn = CreateActionButton(FName("Btn_BackToTitle"), FText::FromString(TEXT("← 返回标题页")), LSMenuColors::ActionGray, 15, FMargin(22.0f, 11.0f));
+	UButton* BackBtn = CreateActionButton(FName("Btn_BackToTitle"), FText::FromString(TEXT("← 返回")), LSMenuColors::ActionGray, 15, FMargin(22.0f, 11.0f));
 	BackBtn->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleBackToTitleClicked);
 	FooterRow->AddChildToHorizontalBox(BackBtn);
 
@@ -451,7 +453,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 		S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	}
 
-	LaunchRaidButton = CreateActionButton(FName("Btn_LaunchRaid"), FText::FromString(TEXT("部署出击 · ENTER RAID →")), LSMenuColors::ActionTeal, 17, FMargin(34.0f, 12.0f));
+	LaunchRaidButton = CreateActionButton(FName("Btn_LaunchRaid"), FText::FromString(TEXT("开始关卡 →")), LSMenuColors::ActionTeal, 17, FMargin(34.0f, 12.0f));
 	LaunchRaidButton->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleLaunchRaidClicked);
 	FooterRow->AddChildToHorizontalBox(LaunchRaidButton);
 
@@ -466,6 +468,73 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 	}
 
 	return PageCanvas;
+}
+
+UWidget* ULSMainMenuWidget::BuildLoadingPage()
+{
+	UCanvasPanel* PageCanvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("LoadingPage"));
+
+	UBorder* Card = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
+	Card->SetBrush(FSlateColorBrush(FLinearColor::White));
+	Card->SetBrushColor(LSMenuColors::BgCard);
+	Card->SetPadding(FMargin(44.0f, 36.0f));
+
+	USizeBox* CardWidth = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+	CardWidth->SetWidthOverride(640.0f);
+
+	UVerticalBox* VBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+
+	LoadingMapTitleText = CreateTextBlock(FText::FromString(TEXT("正在准备关卡...")), 24, LSMenuColors::TextPrimary);
+	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(LoadingMapTitleText))
+	{
+		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 10.0f));
+	}
+
+	LoadingStatusText = CreateTextBlock(FText::FromString(TEXT("正在预加载资源... 0%")), 13, LSMenuColors::TextSecondary);
+	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(LoadingStatusText))
+	{
+		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 18.0f));
+	}
+
+	USizeBox* BarBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+	BarBox->SetHeightOverride(12.0f);
+	LoadingProgressBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("MenuLoadingProgressBar"));
+	LoadingProgressBar->SetPercent(0.0f);
+	LoadingProgressBar->SetFillColorAndOpacity(LSMenuColors::ActionTeal);
+	BarBox->SetContent(LoadingProgressBar);
+	VBox->AddChildToVerticalBox(BarBox);
+
+	Card->SetContent(VBox);
+	CardWidth->SetContent(Card);
+
+	if (UCanvasPanelSlot* FrameSlot = PageCanvas->AddChildToCanvas(CardWidth))
+	{
+		FrameSlot->SetAnchors(FAnchors(0.5f, 0.5f, 0.5f, 0.5f));
+		FrameSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+		FrameSlot->SetAutoSize(true);
+	}
+
+	return PageCanvas;
+}
+
+void ULSMainMenuWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+
+	if (const ULSGameInstance* GI = GetLSGameInstance())
+	{
+		if (GI->IsPreloadingLevel())
+		{
+			if (LoadingProgressBar)
+			{
+				LoadingProgressBar->SetPercent(GI->GetPreloadProgress());
+			}
+			if (LoadingStatusText)
+			{
+				LoadingStatusText->SetText(GI->GetPreloadStatusText());
+			}
+		}
+	}
 }
 
 void ULSMainMenuWidget::PopulateMapCards()
@@ -519,7 +588,7 @@ void ULSMainMenuWidget::PopulateMapCards()
 		}
 
 		UVerticalBox* TextCol = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-		const FText StatusLabel = Info.bIsUnlocked ? FText::FromString(TEXT("READY · 可出击")) : FText::FromString(TEXT("LOCKED · 开发中"));
+		const FText StatusLabel = Info.bIsUnlocked ? FText::FromString(TEXT("可用")) : FText::FromString(TEXT("未解锁"));
 		UTextBlock* StatusText = CreateTextBlock(StatusLabel, 11, Info.bIsUnlocked ? Info.ThemeColor : LSMenuColors::TextMuted);
 		if (UVerticalBoxSlot* S = TextCol->AddChildToVerticalBox(StatusText))
 		{
@@ -638,7 +707,7 @@ void ULSMainMenuWidget::SwitchToPage(int32 PageIndex)
 {
 	if (PageSwitcher)
 	{
-		PageSwitcher->SetActiveWidgetIndex(FMath::Clamp(PageIndex, 0, 1));
+		PageSwitcher->SetActiveWidgetIndex(FMath::Clamp(PageIndex, 0, 2));
 	}
 }
 
@@ -656,6 +725,30 @@ void ULSMainMenuWidget::HandleLaunchRaidClicked()
 {
 	if (ULSGameInstance* GI = GetLSGameInstance())
 	{
+		if (GI->IsPreloadingLevel())
+		{
+			return;
+		}
+
+		FLSRaidMapInfo MapInfo;
+		if (GI->GetSelectedMapInfo(MapInfo) && LoadingMapTitleText)
+		{
+			LoadingMapTitleText->SetText(FText::FromString(FString::Printf(TEXT("正在进入：%s"), *MapInfo.DisplayName.ToString())));
+		}
+		if (LoadingProgressBar)
+		{
+			LoadingProgressBar->SetPercent(0.05f);
+		}
+		if (LoadingStatusText)
+		{
+			LoadingStatusText->SetText(FText::FromString(TEXT("正在预加载关卡与武器资源... 5%")));
+		}
+
+		if (LaunchRaidButton)
+		{
+			LaunchRaidButton->SetIsEnabled(false);
+		}
+		SwitchToPage(2);
 		GI->LaunchSelectedRaid(this);
 	}
 }

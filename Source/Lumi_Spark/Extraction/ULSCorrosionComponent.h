@@ -65,9 +65,9 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Corrosion|State")
 	float MaxCorrosion = 100.0f;
 
-	/** 当前是否身处地脉侵蚀区域 */
+	/** 当前是否身处地脉侵蚀区域（波次防守模式默认关闭，撤离模式由关卡或交互区域调用 SetInCorrosionZone(true) 开启） */
 	UPROPERTY(Replicated, EditAnywhere, BlueprintReadWrite, Category = "Corrosion|State")
-	bool bIsInCorrosionZone = true;
+	bool bIsInCorrosionZone = false;
 
 	/** 是否处于侵蚀过载状态（Corrosion >= 100%） */
 	UPROPERTY(ReplicatedUsing = OnRep_IsOverloaded, VisibleInstanceOnly, BlueprintReadOnly, Category = "Corrosion|State")

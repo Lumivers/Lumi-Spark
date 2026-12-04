@@ -11,6 +11,7 @@ class UHorizontalBox;
 class ULSGameInstance;
 class ULSMainMenuWidget;
 class UScrollBox;
+class UProgressBar;
 class UTextBlock;
 class UVerticalBox;
 class UWidget;
@@ -93,12 +94,14 @@ protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeOnInitialized() override;
 	virtual void NativeConstruct() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 
 private:
 	void BuildMenuWidgetTree();
 	UWidget* BuildTitlePage();
 	UWidget* BuildLevelSelectPage();
+	UWidget* BuildLoadingPage();
 
 	UTextBlock* CreateTextBlock(const FText& Text, int32 FontSize, const FLinearColor& Color, bool bAutoWrap = false);
 	UButton* CreateActionButton(const FName& ButtonName, const FText& Label, const FLinearColor& BaseColor, int32 FontSize = 16, const FMargin& InPadding = FMargin(26.0f, 12.0f));
@@ -141,6 +144,15 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UButton> LaunchRaidButton = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> LoadingMapTitleText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> LoadingStatusText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UProgressBar> LoadingProgressBar = nullptr;
 
 	UPROPERTY(Transient)
 	TArray<FLSMenuMapCardWidgets> MapCardWidgets;

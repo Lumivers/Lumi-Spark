@@ -24,11 +24,25 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Core/LSGameState.h"
 #include "Core/LSGameInstance.h"
+#include "UObject/ConstructorHelpers.h"
 ALSPlayerController::ALSPlayerController()
 {
 	bShowMouseCursor = false;
 	BackpackComponent = CreateDefaultSubobject<ULSBackpackComponent>(TEXT("BackpackComponent"));
 	CorrosionComponent = CreateDefaultSubobject<ULSCorrosionComponent>(TEXT("CorrosionComponent"));
+
+	// 在 CDO 注册硬引用，确保打包 Cook 阶段必定包含 HUD 与默认敌人蓝图
+	static ConstructorHelpers::FClassFinder<UUserWidget> HUDWidgetFinder(TEXT("/Game/UI/WBP_LSUHD"));
+	if (HUDWidgetFinder.Succeeded())
+	{
+		HUDWidgetClass = HUDWidgetFinder.Class;
+	}
+
+	static ConstructorHelpers::FClassFinder<ALSEnemyBase> DebugEnemyFinder(TEXT("/Game/Enemes/BP_Enemy"));
+	if (DebugEnemyFinder.Succeeded())
+	{
+		DebugEnemyClass = DebugEnemyFinder.Class;
+	}
 }
 
 void ALSPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const

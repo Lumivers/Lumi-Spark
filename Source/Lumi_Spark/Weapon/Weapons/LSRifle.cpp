@@ -4,7 +4,7 @@
 
 ALSRifle::ALSRifle()
 {
-	WeaponDisplayName = FText::FromString(TEXT("脉冲突击步枪"));
+	WeaponDisplayName = FText::FromString(TEXT("突击步枪"));
 	WeaponTypeTag = LSTags::TAG_Weapon_Type_Rifle;
 
 	// 步枪基准战斗参数
@@ -12,10 +12,10 @@ ALSRifle::ALSRifle()
 	FireRate = 600.0f;                  // 600 RPM
 	BaseDamage = 35.0f;                 // 单发 35 伤
 	HeadshotMultiplier = 2.0f;         // 2.0x 爆头
-	MagazineSize = 30;
-	CurrentAmmo = 30;
-	MaxReserveAmmo = 180;
-	CurrentReserveAmmo = 180;
+	MagazineSize = 45;
+	CurrentAmmo = 45;
+	MaxReserveAmmo = 270;
+	CurrentReserveAmmo = 270;
 	ReloadTime = 1.8f;
 
 	// 射程与衰减

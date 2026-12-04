@@ -9,7 +9,7 @@
 
 ALSLauncher::ALSLauncher()
 {
-	WeaponDisplayName = FText::FromString(TEXT("爆裂火榴弹炮"));
+	WeaponDisplayName = FText::FromString(TEXT("榴弹发射器"));
 	WeaponTypeTag = LSTags::TAG_Weapon_Type_Launcher;
 	CrosshairStyle = ELSCrosshairStyle::LauncherBracket;
 	ElementTag = LSTags::TAG_Element_Pyro;
@@ -18,10 +18,10 @@ ALSLauncher::ALSLauncher()
 	FireMode = ELSFireMode::SemiAuto;
 	FireRate = 75.0f;                   // 75 RPM 单发重型榴弹
 	BaseDamage = 200.0f;                // 200 点范围高爆基础伤（融化可直接 400+）
-	MagazineSize = 4;
-	CurrentAmmo = 4;
-	MaxReserveAmmo = 24;
-	CurrentReserveAmmo = 24;
+	MagazineSize = 6;
+	CurrentAmmo = 6;
+	MaxReserveAmmo = 36;
+	CurrentReserveAmmo = 36;
 	ReloadTime = 2.4f;
 
 	MaxRange = 8000.0f;

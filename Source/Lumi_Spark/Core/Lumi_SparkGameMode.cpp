@@ -5,6 +5,10 @@
 #include "Character/LSCharacterBase.h"
 #include "Core/LSEventBus.h"
 #include "Extraction/LSExtractionTypes.h"
+#include "Extraction/LSDefenseCore.h"
+#include "Enemy/LSEnemySpawner.h"
+#include "Core/LSGameInstance.h"
+#include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "Weapon/LSGrenadeBase.h"
 
@@ -49,12 +53,146 @@ void ALumi_SparkGameMode::Logout(AController* Exiting)
 void ALumi_SparkGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bIsWorldTearingDown = true;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(DefenseVictoryTimerHandle);
+	}
 	Super::EndPlay(EndPlayReason);
 }
 
 void ALumi_SparkGameMode::CheckRaidWipeCondition()
 {
 	EvaluateRaidEndCondition(nullptr);
+}
+
+void ALumi_SparkGameMode::NotifyDefenseCoreDestroyed(ALSDefenseCore* DestroyedCore)
+{
+	if (!HasAuthority() || bIsWorldTearingDown)
+	{
+		return;
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(DefenseVictoryTimerHandle);
+	}
+	bDefenseVictoryScheduled = false;
+
+	UE_LOG(LogTemp, Warning, TEXT("[GameMode] 防守核心 %s 已被摧毁，判定防线失守！"),
+		DestroyedCore ? *DestroyedCore->GetName() : TEXT("Unknown"));
+	HandleRaidWipe();
+}
+
+void ALumi_SparkGameMode::NotifySpawnerAllWavesCleared(ALSEnemySpawner* ClearedSpawner)
+{
+	if (!HasAuthority() || bIsWorldTearingDown || bDefenseVictoryScheduled)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown)
+	{
+		return;
+	}
+
+	if (const ALSGameState* GS = GetGameState<ALSGameState>())
+	{
+		if (GS->IsRaidEnded())
+		{
+			return;
+		}
+	}
+
+	// 仅在存在未摧毁的塔防核心时启用“清场即守卫胜利”，原搜打撤地图仍走撤离点流程
+	bool bHasSurvivingCore = false;
+	for (ALSDefenseCore* Core : TActorRange<ALSDefenseCore>(World))
+	{
+		if (IsValid(Core) && !Core->IsDestroyed())
+		{
+			bHasSurvivingCore = true;
+			break;
+		}
+	}
+	if (!bHasSurvivingCore)
+	{
+		return;
+	}
+
+	for (ALSEnemySpawner* Spawner : TActorRange<ALSEnemySpawner>(World))
+	{
+		if (IsValid(Spawner) && !Spawner->IsSpawnerCleared())
+		{
+			return;
+		}
+	}
+
+	bDefenseVictoryScheduled = true;
+	UE_LOG(LogTemp, Display, TEXT("[GameMode] 塔防全波次已肃清且核心存活，即将结算防线守卫胜利！"));
+	World->GetTimerManager().SetTimer(DefenseVictoryTimerHandle, this, &ALumi_SparkGameMode::ExecuteDefenseVictory, 1.2f, false);
+}
+
+void ALumi_SparkGameMode::ExecuteDefenseVictory()
+{
+	bDefenseVictoryScheduled = false;
+	if (!HasAuthority() || bIsWorldTearingDown)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown)
+	{
+		return;
+	}
+
+	const ALSGameState* GS = GetGameState<ALSGameState>();
+	if (!GS || GS->IsRaidEnded())
+	{
+		return;
+	}
+
+	bool bHasSurvivingCore = false;
+	for (ALSDefenseCore* Core : TActorRange<ALSDefenseCore>(World))
+	{
+		if (IsValid(Core) && !Core->IsDestroyed())
+		{
+			bHasSurvivingCore = true;
+			break;
+		}
+	}
+	if (!bHasSurvivingCore)
+	{
+		return;
+	}
+
+	FLSRaidReport Report;
+	Report.Status = ELSExtractionStatus::Extracted;
+	Report.HazardLevel = ELSHazardDifficulty::Medium;
+	if (const ULSGameInstance* GI = World->GetGameInstance<ULSGameInstance>())
+	{
+		if (GI->HasPendingRaidSelection())
+		{
+			Report.HazardLevel = GI->GetSelectedHazard();
+		}
+	}
+	Report.RaidDurationSeconds = GS->GetElapsedRaidSeconds();
+	Report.EnemiesKilled = GS->GetTotalEnemiesKilled();
+
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		if (ALSPlayerController* PC = Cast<ALSPlayerController>(It->Get()))
+		{
+			if (!PC->HasExtracted())
+			{
+				PC->EnterExtractedState(false, 0.0f);
+				PC->SetHasExtracted(true);
+				PC->Client_OnExtractionSuccess(Report);
+			}
+		}
+	}
+
+	HandleRaidExtractionVictory();
 }
 
 void ALumi_SparkGameMode::EvaluateRaidEndCondition(AController* ExitingController)

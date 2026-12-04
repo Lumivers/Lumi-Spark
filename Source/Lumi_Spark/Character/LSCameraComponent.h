@@ -7,6 +7,8 @@
 #include "LSCameraComponent.generated.h"
 
 class USpringArmComponent;
+class UMeshComponent;
+class UMaterialInstanceDynamic;
 
 /** 第三人称视角模式枚举 */
 UENUM(BlueprintType)
@@ -74,6 +76,35 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Smoothing", meta = (ClampMin = "1.0"))
 	float CameraLagSpeed = 14.0f;
 
+	// ═══ 靠墙近距离角色虚化防穿模配置 ═══
+	/** 是否开启靠墙挤压时的角色/武器距离渐隐虚化（防相机穿进角色模型遮挡视野） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera|Fade")
+	bool bEnableCharacterDistanceFade = true;
+
+	/** 驱动角色与武器材质 Dither 虚化的标量参数名（0=全隐，1=实体） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Fade")
+	FName CharacterFadeParamName = FName(TEXT("CameraFadeAlpha"));
+
+	/** 虚化测距锚点相对角色中心点高度偏移（cm，约肩颈胸口高度） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Fade")
+	float FadeAnchorHeightOffset = 52.0f;
+
+	/** 开始产生渐隐虚化的相机距离（cm；普通 TPS 约 285cm、过肩 ADS 约 155cm，均远大于此阈值） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Fade", meta = (ClampMin = "20.0"))
+	float FadeStartDistance = 125.0f;
+
+	/** 完全渐隐至透明（Alpha=0）的相机距离（cm） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Fade", meta = (ClampMin = "10.0"))
+	float FadeEndDistance = 68.0f;
+
+	/** 极近距离硬隐藏兜底阈值（cm；若附着材质未接入虚化参数或挤进墙角时直接本地隐藏网格体） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Fade", meta = (ClampMin = "0.0"))
+	float HardHideDistance = 58.0f;
+
+	/** 虚化透明度的插值过渡速率 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Camera|Fade", meta = (ClampMin = "1.0"))
+	float FadeInterpSpeed = 18.0f;
+
 	// ═══ 控制接口（供 Controller / Character 调用） ═══
 	UFUNCTION(BlueprintCallable, Category="Camera")
 	void SetCameraMode(ELSCameraMode NewMode);
@@ -81,6 +112,10 @@ public:
 	// 滚轮缩放第三人称视角臂长
 	UFUNCTION(BlueprintCallable, Category="Camera")
 	void AdjustCameraZoom(float ZoomDelta);
+
+	// 受击瞬间触发一次克制的广角 FOV 微脉冲，并由 Tick 平滑回弹至 TargetFov（不干扰瞄准准星）
+	UFUNCTION(BlueprintCallable, Category="Camera|HitFeedback")
+	void TriggerHitFovPunch(float FovDelta);
 
 	UPROPERTY(EditDefaultsOnly, Category = "Camera|TPS")
 	float MinArmLength = 120.f;
@@ -105,6 +140,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	
 public:
 	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
@@ -120,12 +156,33 @@ private:
 	// 逐帧更新摄像机平滑插值与防穿墙检测
 	void UpdateCameraInterpolation(float DeltaTime);
 
+	// 逐帧计算相机到角色肩颈锚点距离并驱动角色/武器虚化防穿模
+	void UpdateCharacterDistanceFade(float DeltaTime);
+
+	// 扫描并缓存角色自身与附着武器网格体及其支持 CameraFadeAlpha 的动态材质实例
+	void RefreshFadeMaterialTargets();
+
+	// 统一应用当前虚化透明度与近距硬隐藏状态
+	void ApplyCharacterFadeState(float InAlpha, bool bInHardHide);
+
 	// 维护的世界平滑高程目标
 	float SmoothedCameraPivotWorldZ = 0.0f;
 	bool bHasInitializedWorldZ = false;
 
 	// 动态垂直高程补偿值（当前平滑结果）
 	float CurrentVerticalCompensationZ = 0.0f;
+
+	// 距离虚化运行时状态
+	float CurrentFadeAlpha = 1.0f;
+	bool bHardHiddenByCamera = false;
+	bool bHasAppliedFadeState = false;
+	int32 LastFadeMeshSignature = -1;
+
+	UPROPERTY(Transient)
+	TArray<TWeakObjectPtr<UMeshComponent>> CachedFadeMeshes;
+
+	UPROPERTY(Transient)
+	TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> CachedFadeMIDs;
 
 	// 缓存的父级角色弱引用
 	UPROPERTY(Transient)

@@ -63,6 +63,10 @@ public:
 	UPROPERTY(ReplicatedUsing = OnRep_IsActive, EditAnywhere, BlueprintReadWrite, Category = "Extraction")
 	bool bIsActive = true;
 
+	/** 是否在关卡内全部刷怪点清场后才自动解锁撤离点（塔防/波次防守模式使用） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Extraction|WaveDefense")
+	bool bUnlockAfterAllSpawnersCleared = false;
+
 	/** 是否为一次性撤离点（首个玩家/小队撤离后自动关闭通道） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Extraction")
 	bool bSingleUse = false;
@@ -214,6 +218,9 @@ protected:
 
 	UFUNCTION()
 	void HandleGlobalEnemyKilled(AActor* Victim, AActor* Killer);
+
+	UFUNCTION()
+	void HandleSpawnerAllWavesCleared(class ALSEnemySpawner* ClearedSpawner);
 
 	/** 执行指定玩家的权威结算与带出 */
 	void CompleteExtractionForPlayer(ALSPlayerController* PC);

@@ -15,7 +15,10 @@
 #include "Enemy/LSAIController.h"
 #include "Character/LSCharacterBase.h"
 #include "Core/LSEventBus.h"
+#include "Core/Lumi_SparkGameMode.h"
 #include "Core/LSDebugHelpers.h"
+#include "EngineUtils.h"
+#include "Extraction/LSDefenseCore.h"
 
 ALSEnemySpawner::ALSEnemySpawner()
 {
@@ -70,6 +73,12 @@ ALSEnemySpawner::ALSEnemySpawner()
 	StatusLabelText->SetWorldSize(28.0f);
 	StatusLabelText->SetTextRenderColor(FColor(255, 110, 90));
 	StatusLabelText->SetText(FText::FromString(TEXT("ENEMY SPAWNER")));
+
+	static ConstructorHelpers::FClassFinder<ALSEnemyBase> DefaultEnemyFinder(TEXT("/Game/Enemes/BP_Enemy"));
+	if (DefaultEnemyFinder.Succeeded())
+	{
+		DefaultEnemyClass = DefaultEnemyFinder.Class;
+	}
 }
 
 void ALSEnemySpawner::OnConstruction(const FTransform& Transform)
@@ -230,7 +239,13 @@ void ALSEnemySpawner::StartWave(int32 WaveNumber)
 	}
 
 	CurrentWave = WaveNumber;
-	RemainingToSpawnInWave = FMath::Max(1, EnemiesPerWave);
+	int32 PlannedCount = EnemiesPerWave;
+	const int32 WaveIdx = WaveNumber - 1;
+	if (WaveEnemyCounts.IsValidIndex(WaveIdx) && WaveEnemyCounts[WaveIdx] > 0)
+	{
+		PlannedCount = WaveEnemyCounts[WaveIdx];
+	}
+	RemainingToSpawnInWave = FMath::Max(1, PlannedCount);
 	UpdateVisualMarkers();
 
 	OnWaveStarted.Broadcast(CurrentWave, SpawnerMode == ELSSpawnerMode::SingleBurst ? 1 : MaxWaves);
@@ -319,12 +334,17 @@ void ALSEnemySpawner::HandleSpawnTimerTick()
 			SpawnedEnemy->SpawnDefaultController();
 		}
 
-		// 若开启自动追击，则立即锁定最近存活玩家进入战斗
-		if (bAggroNearestPlayerOnSpawn)
+		// 塔防核心优先：若关卡中存在存活的防守核心，则将默认目标设为核心（玩家射击时仍可拉走仇恨）
+		if (ALSAIController* AIC = Cast<ALSAIController>(SpawnedEnemy->GetController()))
 		{
-			if (AActor* NearestPlayer = FindNearestAlivePlayer(SpawnedEnemy->GetActorLocation()))
+			if (AActor* DefenseCoreTarget = ResolveDefenseCoreTarget())
 			{
-				if (ALSAIController* AIC = Cast<ALSAIController>(SpawnedEnemy->GetController()))
+				AIC->SetDefaultObjectiveTarget(DefenseCoreTarget);
+				AIC->ForceAggroTarget(DefenseCoreTarget);
+			}
+			else if (bAggroNearestPlayerOnSpawn)
+			{
+				if (AActor* NearestPlayer = FindNearestAlivePlayer(SpawnedEnemy->GetActorLocation()))
 				{
 					AIC->ForceAggroTarget(NearestPlayer);
 				}
@@ -462,6 +482,14 @@ void ALSEnemySpawner::HandleTrackedEnemyRemoved(AActor* RemovedActor)
 			UpdateVisualMarkers();
 			OnAllWavesCleared.Broadcast(this);
 
+			if (UWorld* World = GetWorld())
+			{
+				if (ALumi_SparkGameMode* GM = World->GetAuthGameMode<ALumi_SparkGameMode>())
+				{
+					GM->NotifySpawnerAllWavesCleared(this);
+				}
+			}
+
 			UE_LOG(LogTemp, Log, TEXT("[刷怪点] %s 全部波次已完成！"), *GetName());
 			LS_SCREEN_DEBUG(2021, 4.0f, FColor::Green, FString::Printf(TEXT("✅ [%s] 区域敌人已全部肃清！"), *GetName()));
 
@@ -507,7 +535,12 @@ TSubclassOf<ALSEnemyBase> ALSEnemySpawner::PickEnemyClassForCurrentWave()
 		return EligibleEntries.Last()->EnemyClass;
 	}
 
-	// 若未配置 EnemyPool，自动回退至项目默认 BP_Enemy 测试敌人，确保拖放即用
+	// 若未配置 EnemyPool，优先使用在 CDO 注册硬引用的 DefaultEnemyClass，保证打包版本能找到 BP_Enemy
+	if (DefaultEnemyClass)
+	{
+		return DefaultEnemyClass;
+	}
+
 	if (!CachedFallbackEnemyClass)
 	{
 		CachedFallbackEnemyClass = LoadClass<ALSEnemyBase>(nullptr, TEXT("/Game/Enemes/BP_Enemy.BP_Enemy_C"));
@@ -598,6 +631,46 @@ bool ALSEnemySpawner::ResolveSpawnTransform(TSubclassOf<ALSEnemyBase> EnemyClass
 
 	OutTransform = FTransform(SpawnRotation, FinalLocation);
 	return true;
+}
+
+AActor* ALSEnemySpawner::ResolveDefenseCoreTarget() const
+{
+	if (!bPrioritizeDefenseCore)
+	{
+		return nullptr;
+	}
+
+	if (IsValid(PrimaryDefenseTarget))
+	{
+		if (const ALSDefenseCore* ExplicitCore = Cast<ALSDefenseCore>(PrimaryDefenseTarget))
+		{
+			if (!ExplicitCore->IsDestroyed())
+			{
+				return PrimaryDefenseTarget;
+			}
+		}
+		else if (!PrimaryDefenseTarget->ActorHasTag(TEXT("State.Dead")))
+		{
+			return PrimaryDefenseTarget;
+		}
+	}
+
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	for (TActorIterator<ALSDefenseCore> It(World); It; ++It)
+	{
+		ALSDefenseCore* Core = *It;
+		if (IsValid(Core) && !Core->IsDestroyed())
+		{
+			return Core;
+		}
+	}
+
+	return nullptr;
 }
 
 AActor* ALSEnemySpawner::FindNearestAlivePlayer(const FVector& ReferenceLocation) const

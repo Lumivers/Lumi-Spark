@@ -59,6 +59,19 @@ float ULSShieldComponent::GetActiveShieldRatio() const
 	return 0.0f;
 }
 
+float ULSShieldComponent::GetTotalCurrentShield() const
+{
+	float Total = 0.0f;
+	for (const FLSShieldLayer& Layer : ShieldLayers)
+	{
+		if (Layer.CurrentShield > 0.0f)
+		{
+			Total += Layer.CurrentShield;
+		}
+	}
+	return Total;
+}
+
 float ULSShieldComponent::CalculateElementalBreakMultiplier(const FGameplayTag& AttackElement, const FGameplayTag& ShieldElement) const
 {
 	// 同属性免疫（例如：冰枪打冰盾 0 伤害，彻底免疫）

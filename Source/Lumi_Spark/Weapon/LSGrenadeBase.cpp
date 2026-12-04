@@ -8,8 +8,13 @@
 #include "Engine/OverlapResult.h"
 #include "CollisionQueryParams.h"
 #include "LSCharacterBase.h"
+#include "Enemy/LSEnemyBase.h"
 #include "Core/LSEventBus.h"
 #include "Core/LSTypes.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Weapon/LSElementalField.h"
 
 ALSGrenadeBase::ALSGrenadeBase()
@@ -35,10 +40,22 @@ ALSGrenadeBase::ALSGrenadeBase()
     CollisionComp->OnComponentHit.AddDynamic(this, &ALSGrenadeBase::OnProjectileHit);
     RootComponent = CollisionComp;
 
-    // 2. 投掷物外观网格体（附加在碰撞体下，无碰撞）
+    // 2. 投掷物外观网格体（附加在碰撞体下，无碰撞；兜底挂载内置球体避免空中隐形）
     MeshComp = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MeshComp"));
     MeshComp->SetupAttachment(CollisionComp);
     MeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    MeshComp->SetCanEverAffectNavigation(false);
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> DefaultOrbMesh(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    if (DefaultOrbMesh.Succeeded())
+    {
+        MeshComp->SetStaticMesh(DefaultOrbMesh.Object);
+        MeshComp->SetRelativeScale3D(FVector(0.22f));
+    }
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultColorMat(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (DefaultColorMat.Succeeded())
+    {
+        MeshComp->SetMaterial(0, DefaultColorMat.Object);
+    }
 
     // 3.弹道物理组件参数配置
     ProjectileMovement = CreateDefaultSubobject<UProjectileMovementComponent>(TEXT("ProjectileMovement"));
@@ -71,6 +88,22 @@ void ALSGrenadeBase::BeginPlay()
         if (AActor* MyInstigator = GetInstigator())
         {
             CollisionComp->IgnoreActorWhenMoving(MyInstigator, true);
+        }
+    }
+
+    // 为手雷外观按元素着色（非专用服务器有效）
+    if (GetNetMode() != NM_DedicatedServer && MeshComp && MeshComp->GetMaterial(0))
+    {
+        FLinearColor OrbTint(0.32f, 0.95f, 0.78f, 1.0f);
+        if (ElementTag == LSTags::TAG_Element_Pyro) OrbTint = FLinearColor(1.0f, 0.36f, 0.08f, 1.0f);
+        else if (ElementTag == LSTags::TAG_Element_Cryo) OrbTint = FLinearColor(0.42f, 0.90f, 1.0f, 1.0f);
+        else if (ElementTag == LSTags::TAG_Element_Hydro) OrbTint = FLinearColor(0.20f, 0.65f, 1.0f, 1.0f);
+        else if (ElementTag == LSTags::TAG_Element_Electro) OrbTint = FLinearColor(0.78f, 0.44f, 1.0f, 1.0f);
+        else if (ElementTag == LSTags::TAG_Element_Anemo) OrbTint = FLinearColor(0.30f, 0.96f, 0.76f, 1.0f);
+
+        if (UMaterialInstanceDynamic* DynMat = MeshComp->CreateAndSetMaterialInstanceDynamic(0))
+        {
+            DynMat->SetVectorParameterValue(FName("Color"), OrbTint);
         }
     }
 
@@ -122,9 +155,12 @@ void ALSGrenadeBase::Explode()
     }
 
 
-	// 3. 纯 C++ 调试球体（绿色核心 150cm，橙色外圈 600cm，持续 1.5s）
-	DrawDebugSphere(GetWorld(), ExplosionCenter, InnerRadius, 16, FColor::Green, false, 1.5f, 0, 1.0f);
-	DrawDebugSphere(GetWorld(), ExplosionCenter, OuterRadius, 24, FColor::Orange, false, 1.5f, 0, 1.0f);
+	// 3. 调试半径球体（默认关闭，需要调试范围时可在蓝图开启 bEnableExplosionDebugDraw）
+	if (bEnableExplosionDebugDraw)
+	{
+		DrawDebugSphere(GetWorld(), ExplosionCenter, InnerRadius, 16, FColor::Green, false, 1.5f, 0, 1.0f);
+		DrawDebugSphere(GetWorld(), ExplosionCenter, OuterRadius, 24, FColor::Orange, false, 1.5f, 0, 1.0f);
+	}
 	
     // 4. 执行核心伤害检测与元素注入
 	PerformExplosionDamageAndElement(ExplosionCenter);
@@ -165,6 +201,11 @@ void ALSGrenadeBase::PerformExplosionDamageAndElement(const FVector& ExplosionCe
     // 避免对同一个复合碰撞体的Actor重复计算
     TSet<AActor*> DamagedActors;
 
+    AActor* InstigatorActor = GetInstigator();
+    AActor* OwnerActor = GetOwner();
+    const bool bThrownByEnemy = (InstigatorActor && InstigatorActor->IsA(ALSEnemyBase::StaticClass()))
+        || (OwnerActor && OwnerActor->IsA(ALSEnemyBase::StaticClass()));
+
     ULSEventBus* EventBus = ULSEventBus::Get(this);
 
     for (const FOverlapResult& Overlap : OverlapResults)
@@ -173,6 +214,20 @@ void ALSGrenadeBase::PerformExplosionDamageAndElement(const FVector& ExplosionCe
         if (!HitActor || DamagedActors.Contains(HitActor))
         {
             continue;
+        }
+
+        // 忽略投掷者自身与生成者；玩家投出的手雷也不对己方玩家施加吸力/击飞与伤害
+        if (HitActor == InstigatorActor || HitActor == OwnerActor)
+        {
+            continue;
+        }
+        if (!bThrownByEnemy)
+        {
+            const APawn* VictimPawn = Cast<APawn>(HitActor);
+            if (HitActor->IsA(ALSCharacterBase::StaticClass()) || (VictimPawn && VictimPawn->IsPlayerControlled()))
+            {
+                continue;
+            }
         }
 
         DamagedActors.Add(HitActor);
@@ -190,12 +245,18 @@ void ALSGrenadeBase::PerformExplosionDamageAndElement(const FVector& ExplosionCe
         if (bBlocked)
         {
             // 射线被阻挡，免疫爆炸伤害
-            DrawDebugLine(GetWorld(), ExplosionCenter, SightHit.ImpactPoint, FColor::Red, false, 1.5f, 0, 1.0f);
+            if (bEnableExplosionDebugDraw)
+            {
+                DrawDebugLine(GetWorld(), ExplosionCenter, SightHit.ImpactPoint, FColor::Red, false, 1.5f, 0, 1.0f);
+            }
             continue;
         }
 
-        // 视线通畅，画绿线表示有效命中
-		DrawDebugLine(GetWorld(), ExplosionCenter, TargetLocation, FColor::Emerald, false, 1.5f, 0, 1.0f);
+        // 视线通畅，调试开启时画绿线表示有效命中
+        if (bEnableExplosionDebugDraw)
+        {
+            DrawDebugLine(GetWorld(), ExplosionCenter, TargetLocation, FColor::Emerald, false, 1.5f, 0, 1.0f);
+        }
 
         // 3, 计算径向距离衰减伤害
         const float Distance = FVector::Dist(ExplosionCenter, TargetLocation);

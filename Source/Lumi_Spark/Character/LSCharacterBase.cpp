@@ -17,6 +17,12 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "TimerManager.h"
 #include "Weapon/LSThrowableComponent.h"
+#include "Combat/LSShieldComponent.h"
+#include "Camera/CameraShakeBase.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "HAL/PlatformFileManager.h"
@@ -433,6 +439,19 @@ void ALSCharacterBase::BeginPlay()
 	}
 }
 
+void ALSCharacterBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(HitFlashTimerHandle);
+		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
+		World->GetTimerManager().ClearTimer(ExtractedHideTimerHandle);
+	}
+	StopHitFlash();
+
+	Super::EndPlay(EndPlayReason);
+}
+
 void ALSCharacterBase::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
@@ -491,7 +510,31 @@ float ALSCharacterBase::TakeDamage(float DamageAmount, struct FDamageEvent const
 	// 2. 权威扣血交由生命组件独占计算（内部联动复合护盾）
 	if (HealthComponent)
 	{
-		return HealthComponent->TakeDamage(DamageAmount, FGameplayTag(), DamageCauser, EventInstigator);
+		const float PreHealth = HealthComponent->GetCurrentHealth();
+		ULSShieldComponent* ShieldComp = FindComponentByClass<ULSShieldComponent>();
+		const float PreShield = ShieldComp ? ShieldComp->GetTotalCurrentShield() : 0.0f;
+
+		const float AppliedDamage = HealthComponent->TakeDamage(DamageAmount, FGameplayTag(), DamageCauser, EventInstigator);
+
+		const float ActualHPLoss = FMath::Max(0.0f, PreHealth - HealthComponent->GetCurrentHealth());
+		const float PostShield = ShieldComp ? ShieldComp->GetTotalCurrentShield() : 0.0f;
+		const float ShieldDamage = FMath::Max(0.0f, PreShield - PostShield);
+
+		if (ActualHPLoss > 0.0f || ShieldDamage > 0.0f)
+		{
+			AActor* OriginActor = DamageCauser ? DamageCauser : (EventInstigator ? EventInstigator->GetPawn() : nullptr);
+			const bool bHasOrigin = (OriginActor != nullptr && OriginActor != this);
+			const FVector OriginLoc = bHasOrigin ? OriginActor->GetActorLocation() : GetActorLocation();
+
+			const bool bShieldOnly = (ActualHPLoss <= KINDA_SMALL_NUMBER && ShieldDamage > 0.0f);
+			const float MaxHP = FMath::Max(1.0f, HealthComponent->GetMaxHealth());
+			const float EffectiveHitAmount = FMath::Max(ActualHPLoss, ShieldDamage);
+			const float Intensity = FMath::Clamp(EffectiveHitAmount / (MaxHP * 0.18f), 0.35f, 1.0f);
+
+			MulticastPlayHitFeedback(OriginLoc, bHasOrigin, bShieldOnly, Intensity);
+		}
+
+		return AppliedDamage;
 	}
 
 	return 0.0f;
@@ -532,7 +575,9 @@ void ALSCharacterBase::ApplyExtractedProtectionEffects(float HideDelay)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
+		World->GetTimerManager().ClearTimer(HitFlashTimerHandle);
 	}
+	StopHitFlash();
 
 	if (WeaponComponent)
 	{
@@ -610,7 +655,9 @@ void ALSCharacterBase::Die(AActor* Killer)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
+		World->GetTimerManager().ClearTimer(HitFlashTimerHandle);
 	}
+	StopHitFlash();
 
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	if (WeaponComponent)
@@ -646,7 +693,9 @@ void ALSCharacterBase::Revive(AActor* Reviver, float RestoredHealthPercent)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(BleedoutTimerHandle);
+		World->GetTimerManager().ClearTimer(HitFlashTimerHandle);
 	}
+	StopHitFlash();
 
 	if (HealthComponent)
 	{
@@ -730,4 +779,246 @@ float ALSCharacterBase::GetInteractDuration(AActor* Interactor) const
 void ALSCharacterBase::OnInteractComplete(AActor* Interactor)
 {
 	Revive(Interactor, 0.5f);
+}
+
+void ALSCharacterBase::MulticastPlayHitFeedback_Implementation(FVector DamageOrigin, bool bHasDamageOrigin, bool bShieldAbsorbedOnly, float Intensity)
+{
+	if (GetNetMode() == NM_DedicatedServer || IsExtracted())
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const float ClampedIntensity = FMath::Clamp(Intensity, 0.2f, 1.0f);
+	const double Now = World->GetTimeSeconds();
+	const bool bCooldownReady = (Now - LastHitFeedbackTime) >= FMath::Max(0.0f, HitFeedbackCooldown);
+
+	if (bCooldownReady)
+	{
+		LastHitFeedbackTime = Now;
+		TriggerLocalHitFlash(bShieldAbsorbedOnly);
+
+		if (HitSpineFlinchMultiplier > 0.0f)
+		{
+			AddSpineRecoilKick(HitSpineFlinchMultiplier * ClampedIntensity);
+		}
+
+		if (IsLocallyControlled())
+		{
+			if (CameraComponent && HitCameraFovPunchDeg > 0.0f)
+			{
+				CameraComponent->TriggerHitFovPunch(-HitCameraFovPunchDeg * ClampedIntensity);
+			}
+
+			if (HitCameraShakeClass)
+			{
+				if (APlayerController* PC = Cast<APlayerController>(GetController()))
+				{
+					PC->ClientStartCameraShake(HitCameraShakeClass, ClampedIntensity);
+				}
+			}
+		}
+	}
+
+	if (IsLocallyControlled())
+	{
+		if (HitSound && (Now - LastHitSoundTime) >= FMath::Max(0.0f, HitSoundCooldown))
+		{
+			LastHitSoundTime = Now;
+			UGameplayStatics::PlaySound2D(this, HitSound, 0.85f);
+		}
+
+		OnCharacterHitFeedback.Broadcast(DamageOrigin, bHasDamageOrigin, bShieldAbsorbedOnly, ClampedIntensity);
+	}
+}
+
+void ALSCharacterBase::TriggerLocalHitFlash(bool bShieldAbsorbedOnly)
+{
+	if (!bEnableHitFlash || IsDead() || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	UWorld* World = GetWorld();
+	if (!MeshComp || !World)
+	{
+		return;
+	}
+
+	EnsureFlashMaterialsCached();
+	ActiveHitFlashColor = bShieldAbsorbedOnly ? ShieldHitFlashColor : HitFlashColor;
+
+	if (HitFlashOverlayMaterial)
+	{
+		if (!OverlayHitFlashMID)
+		{
+			OverlayHitFlashMID = UMaterialInstanceDynamic::Create(HitFlashOverlayMaterial, this);
+		}
+		if (OverlayHitFlashMID)
+		{
+			if (HitFlashOverlayAlphaParamName != NAME_None)
+			{
+				OverlayHitFlashMID->SetScalarParameterValue(HitFlashOverlayAlphaParamName, 1.0f);
+			}
+			MeshComp->SetOverlayMaterial(OverlayHitFlashMID);
+		}
+		else
+		{
+			MeshComp->SetOverlayMaterial(HitFlashOverlayMaterial);
+		}
+		bIsHitFlashing = true;
+	}
+	else if (!CachedFlashSlotParams.IsEmpty())
+	{
+		for (const FLSCharacterFlashSlotParam& Entry : CachedFlashSlotParams)
+		{
+			if (Entry.MID)
+			{
+				Entry.MID->SetVectorParameterValue(Entry.ParamName, ActiveHitFlashColor);
+			}
+		}
+		bIsHitFlashing = true;
+	}
+
+	if (bIsHitFlashing)
+	{
+		HitFlashStartTime = World->GetTimeSeconds();
+		if (!World->GetTimerManager().IsTimerActive(HitFlashTimerHandle))
+		{
+			World->GetTimerManager().SetTimer(HitFlashTimerHandle, this, &ALSCharacterBase::UpdateHitFlash, 0.015f, true);
+		}
+	}
+}
+
+void ALSCharacterBase::EnsureFlashMaterialsCached()
+{
+	if (bHasCachedFlashMaterials || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	if (!MeshComp)
+	{
+		return;
+	}
+
+	bHasCachedFlashMaterials = true;
+
+	if (HitFlashOverlayMaterial)
+	{
+		OverlayHitFlashMID = UMaterialInstanceDynamic::Create(HitFlashOverlayMaterial, this);
+		return;
+	}
+
+	// 同时兼容 M_AnimMan_Default (BaseColor) 与 M_Mannequin_Body (BaseColor/SecondaryColor/JointsColor) 及常见自发光/着色参数
+	TArray<FName, TInlineAllocator<6>> CandidateParams;
+	auto AddCandidate = [&CandidateParams](FName ParamName)
+	{
+		if (ParamName != NAME_None && !CandidateParams.Contains(ParamName))
+		{
+			CandidateParams.Add(ParamName);
+		}
+	};
+	AddCandidate(HitFlashColorParamName);
+	AddCandidate(FName(TEXT("BaseColor")));
+	AddCandidate(FName(TEXT("SecondaryColor")));
+	AddCandidate(FName(TEXT("JointsColor")));
+	AddCandidate(FName(TEXT("Tint")));
+	AddCandidate(FName(TEXT("EmissiveColor")));
+
+	const int32 NumMaterials = MeshComp->GetNumMaterials();
+	for (int32 SlotIdx = 0; SlotIdx < NumMaterials; ++SlotIdx)
+	{
+		UMaterialInstanceDynamic* MID = MeshComp->CreateAndSetMaterialInstanceDynamic(SlotIdx);
+		if (!MID)
+		{
+			continue;
+		}
+
+		for (const FName ParamName : CandidateParams)
+		{
+			FLinearColor OrigColor = FLinearColor::White;
+			if (MID->GetVectorParameterValue(FHashedMaterialParameterInfo(ParamName), OrigColor))
+			{
+				FLSCharacterFlashSlotParam Entry;
+				Entry.MID = MID;
+				Entry.ParamName = ParamName;
+				Entry.OriginalColor = OrigColor;
+				CachedFlashSlotParams.Add(MoveTemp(Entry));
+			}
+		}
+	}
+}
+
+void ALSCharacterBase::UpdateHitFlash()
+{
+	UWorld* World = GetWorld();
+	if (!World || IsDead() || !bIsHitFlashing)
+	{
+		StopHitFlash();
+		return;
+	}
+
+	const float Elapsed = static_cast<float>(World->GetTimeSeconds() - HitFlashStartTime);
+	if (Elapsed >= HitFlashDuration || HitFlashDuration <= KINDA_SMALL_NUMBER)
+	{
+		StopHitFlash();
+		return;
+	}
+
+	const float Alpha = 1.0f - FMath::Clamp(Elapsed / HitFlashDuration, 0.0f, 1.0f);
+	if (HitFlashOverlayMaterial)
+	{
+		if (OverlayHitFlashMID && HitFlashOverlayAlphaParamName != NAME_None)
+		{
+			OverlayHitFlashMID->SetScalarParameterValue(HitFlashOverlayAlphaParamName, Alpha);
+		}
+	}
+	else
+	{
+		for (const FLSCharacterFlashSlotParam& Entry : CachedFlashSlotParams)
+		{
+			if (Entry.MID)
+			{
+				Entry.MID->SetVectorParameterValue(Entry.ParamName, FMath::Lerp(Entry.OriginalColor, ActiveHitFlashColor, Alpha));
+			}
+		}
+	}
+}
+
+void ALSCharacterBase::StopHitFlash()
+{
+	bIsHitFlashing = false;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(HitFlashTimerHandle);
+	}
+
+	if (HitFlashOverlayMaterial)
+	{
+		if (OverlayHitFlashMID && HitFlashOverlayAlphaParamName != NAME_None)
+		{
+			OverlayHitFlashMID->SetScalarParameterValue(HitFlashOverlayAlphaParamName, 0.0f);
+		}
+		if (USkeletalMeshComponent* MeshComp = GetMesh())
+		{
+			MeshComp->SetOverlayMaterial(nullptr);
+		}
+		return;
+	}
+
+	for (const FLSCharacterFlashSlotParam& Entry : CachedFlashSlotParams)
+	{
+		if (Entry.MID)
+		{
+			Entry.MID->SetVectorParameterValue(Entry.ParamName, Entry.OriginalColor);
+		}
+	}
 }

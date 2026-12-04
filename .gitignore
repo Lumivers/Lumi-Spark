@@ -83,3 +83,6 @@ Assets/
 
 UI_Specs/
 *.bat
+
+# 本地编辑器 AI MCP 桥接插件（按需本地安装，不混入项目提交）
+Plugins/EngineWire/

@@ -41,6 +41,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AI")
 	void ForceAggroTarget(AActor* Target);
 
+	// 设置塔防模式默认进攻目标（如基地防守核心；无玩家仇恨时自动回归进攻该目标）
+	UFUNCTION(BlueprintCallable, Category = "AI")
+	void SetDefaultObjectiveTarget(AActor* Objective);
+
+	// 通知 AI 控制器受控敌人刚刚受到来自指定攻击方的有效伤害（用于塔防模式下累计命中数/伤害以拉稳仇恨）
+	UFUNCTION(BlueprintCallable, Category = "AI|TowerDefense")
+	void NotifyDamagedByAttacker(AActor* Attacker, float DamageAmount);
+
 protected:
 	// 动态决议最高仇恨目标并写入黑板
 	void UpdateBestTarget();
@@ -93,6 +101,23 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "AI|Perception")
 	float LoseSightDuration = 5.0f;        // 丢失视野后持续追踪记忆5秒
 
+	// ─── 塔防模式仇恨转移与脱战回归配置 ───
+	// 塔防模式下玩家连续命中多少次后可将怪物仇恨从核心身上拉走（约 2~3 枪）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "AI|TowerDefense", meta = (ClampMin = "1"))
+	int32 HitsToAggroFromCore = 3;
+
+	// 塔防模式下玩家累计造成多少伤害后也可立即拉走仇恨（兼顾榴弹/重击单发拉怪）
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "AI|TowerDefense", meta = (ClampMin = "1.0"))
+	float DamageToAggroFromCore = 95.0f;
+
+	// 塔防模式下玩家拉走仇恨后的最大追击距离（厘米）；玩家拉远超过该距离后怪物放弃追击并回打核心
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "AI|TowerDefense", meta = (ClampMin = "200.0"))
+	float MaxPlayerAggroDistance = 1100.0f;
+
+	// 玩家离开 MaxPlayerAggroDistance 后的宽限秒数，超时立即清理仇恨并回归核心
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "AI|TowerDefense", meta = (ClampMin = "0.0"))
+	float PlayerDisengageDelay = 0.8f;
+
 	// 原生追击与近战出招监控定时器周期（秒）
 	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "AI|Combat", meta = (ClampMin = "0.05"))
 	float ChaseMonitorInterval = 0.15f;
@@ -109,4 +134,22 @@ private:
 
 	// 弱引用当前原生追击目标（兜底移动模式使用）
 	TWeakObjectPtr<AActor> CurrentChaseTarget;
+
+	// 塔防模式默认进攻目标（例如 ALSDefenseCore；无玩家拉走仇恨时优先推进拆家）
+	TWeakObjectPtr<AActor> DefaultObjectiveTarget;
+
+	// 塔防模式下已触发有效拉仇恨的玩家集合（满足命中次数或累计伤害阈值后加入）
+	TSet<TWeakObjectPtr<AActor>> QualifiedPlayerAggroTargets;
+
+	// 塔防模式下对守护核心的累计分散注意力计数 (攻击者 -> <命中次数, 累计伤害>)
+	TMap<TWeakObjectPtr<AActor>, TPair<int32, float>> CoreDistractProgress;
+
+	// 追击玩家超出 MaxPlayerAggroDistance 后的累计计时（秒）
+	float OutOfRangeTimer = 0.0f;
+
+	// 检查当前是否处于“塔防优先进攻核心”状态
+	bool HasActiveObjectiveTarget() const;
+
+	// 清空玩家拉仇恨状态并立即回转进攻默认塔防目标
+	void ReturnToObjectiveTarget();
 };

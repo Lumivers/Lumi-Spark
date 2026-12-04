@@ -21,6 +21,8 @@ class LUMI_SPARK_API ALSGameState : public AGameStateBase
 public:
 	ALSGameState();
 	
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	
 	// 动态数值缩放核心接口
@@ -52,6 +54,12 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "GameSession")
 	bool IsRaidEnded() const { return RaidOutcome != ELSRaidOutcome::InProgress; }
+
+	UFUNCTION(BlueprintPure, Category = "GameSession")
+	int32 GetTotalEnemiesKilled() const { return TotalEnemiesKilled; }
+
+	UFUNCTION(BlueprintPure, Category = "GameSession")
+	float GetElapsedRaidSeconds() const;
 	
 public:
 	// ─── 委托事件 ───
@@ -76,6 +84,14 @@ protected:
 	// 全局战局结局状态（明确区分撤离胜利与全队团灭）
 	UPROPERTY(ReplicatedUsing = OnRep_RaidOutcome, VisibleInstanceOnly, BlueprintReadOnly, Category = "GameSession")
 	ELSRaidOutcome RaidOutcome = ELSRaidOutcome::InProgress;
+
+	// 本局累计击杀敌人数（权威同步）
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "GameSession")
+	int32 TotalEnemiesKilled = 0;
+
+	// 本局开始时间戳（World TimeSeconds）
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "GameSession")
+	float RaidStartWorldTime = 0.0f;
 	
 	/**
 	 * 人数缩放梯度配置（索引 0 对应 1人，索引 1 对应 2人，以此类推）
@@ -95,4 +111,7 @@ protected:
 
 	UFUNCTION()
 	void OnRep_RaidOutcome();
+
+	UFUNCTION()
+	void HandleEnemyKilled(AActor* Victim, AActor* Killer);
 };

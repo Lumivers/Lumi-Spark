@@ -71,6 +71,10 @@ public:
 	/** 获取当前生效护盾的剩余百分比 (0.0 ~ 1.0) */
 	UFUNCTION(BlueprintPure, Category = "Shield")
 	float GetActiveShieldRatio() const;
+
+	/** 获取所有护盾层当前剩余总量（用于受击反馈判定是否实际发生了护盾承伤） */
+	UFUNCTION(BlueprintPure, Category = "Shield")
+	float GetTotalCurrentShield() const;
 	
 	// 追加护盾
 	UFUNCTION(BlueprintCallable, Category = "Shield")

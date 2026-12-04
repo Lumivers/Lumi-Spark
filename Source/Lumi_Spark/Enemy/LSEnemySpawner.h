@@ -91,6 +91,12 @@ public:
 	int32 GetCurrentWave() const { return CurrentWave; }
 
 	UFUNCTION(BlueprintPure, Category = "Spawner")
+	int32 GetMaxWaves() const { return MaxWaves; }
+
+	UFUNCTION(BlueprintPure, Category = "Spawner")
+	ELSSpawnerMode GetSpawnerMode() const { return SpawnerMode; }
+
+	UFUNCTION(BlueprintPure, Category = "Spawner")
 	int32 GetCurrentAliveCount() const { return CurrentAliveCount; }
 
 	// ─── 关卡联动委托（可绑定至撤离点开启或局内胜利结算） ───
@@ -143,9 +149,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
 	ELSSpawnerMode SpawnerMode = ELSSpawnerMode::WaveBased;
 
-	/** 敌人权重生成池（留空时自动回退生成 BP_Enemy / ALSEnemyBase，便于快速测试） */
+	/** 敌人权重生成池（留空时自动回退生成 DefaultEnemyClass / BP_Enemy，便于快速测试） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
 	TArray<FLSEnemySpawnEntry> EnemyPool;
+
+	/** 默认回退敌人类（当 EnemyPool 为空或未配置对应波次时使用，注册于 CDO 以确保打包被正确烘焙） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
+	TSubclassOf<ALSEnemyBase> DefaultEnemyClass;
 
 	/** 刷怪分布半径（厘米；设为 0 则固定在生成点中心刷怪，>0 则在半径内 NavMesh 随机落点） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config", meta = (ClampMin = "0.0", UIMin = "0.0"))
@@ -155,9 +165,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config", meta = (ClampMin = "100.0", UIMin = "100.0"))
 	float TriggerRadius = 1600.0f;
 
-	/** 每波刷怪总数（SingleBurst 模式下即为总刷怪数） */
+	/** 每波刷怪总数（SingleBurst 模式下即为总刷怪数；若下方 WaveEnemyCounts 有对应波次配置则优先使用） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config", meta = (ClampMin = "1", UIMin = "1"))
 	int32 EnemiesPerWave = 3;
+
+	/** 可选逐波刷怪数量表（索引 0 对应第 1 波，方便策划精准调优每波增长曲线；留空时统一用 EnemiesPerWave） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
+	TArray<int32> WaveEnemyCounts;
 
 	/** 最大波次数（<= 0 表示无限波次；仅 WaveBased 模式生效） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
@@ -179,9 +193,17 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config", meta = (ClampMin = "0.0", UIMin = "0.0"))
 	float InitialDelay = 0.5f;
 
-	/** 刷出的敌人是否立即仇恨锁定最近存活玩家 */
+	/** 刷出的敌人是否立即仇恨锁定最近存活玩家（若未命中塔防核心时生效） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
 	bool bAggroNearestPlayerOnSpawn = true;
+
+	/** 塔防模式：若关卡中存在防守核心（ALSDefenseCore），刷出怪物是否优先沿兵线进攻核心 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|TowerDefense")
+	bool bPrioritizeDefenseCore = true;
+
+	/** 可选显式指定本刷怪点要进攻的核心实体（留空时自动扫描关卡内首个存活的 ALSDefenseCore） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|TowerDefense", meta = (EditCondition = "bPrioritizeDefenseCore"))
+	TObjectPtr<AActor> PrimaryDefenseTarget = nullptr;
 
 	/** 是否在游戏运行时显示地面标记盘与状态文字（方便测试期定位，正式关卡可取消勾选） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Visual")
@@ -239,6 +261,7 @@ private:
 
 	TSubclassOf<ALSEnemyBase> PickEnemyClassForCurrentWave();
 	bool ResolveSpawnTransform(TSubclassOf<ALSEnemyBase> EnemyClass, FTransform& OutTransform);
+	AActor* ResolveDefenseCoreTarget() const;
 	AActor* FindNearestAlivePlayer(const FVector& ReferenceLocation) const;
 
 	TSet<TWeakObjectPtr<ALSEnemyBase>> ActiveEnemies;

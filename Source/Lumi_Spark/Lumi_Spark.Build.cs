@@ -9,7 +9,7 @@ public class Lumi_Spark : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "GameplayTags", "UMG", "Slate", "SlateCore", "AnimGraphRuntime", "AIModule", "GameplayTasks", "NavigationSystem", "Niagara" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "GameplayTags", "UMG", "Slate", "SlateCore", "AnimGraphRuntime", "AIModule", "GameplayTasks", "NavigationSystem", "Niagara", "MoviePlayer", "RenderCore" });
 		
 		PublicIncludePaths.AddRange(new string[] {
 			ModuleDirectory,

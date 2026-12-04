@@ -3,6 +3,7 @@
 #include "LSEnemyDataAsset.h"
 #include "Character/LSCharacterBase.h"
 #include "Combat/LSThreatComponent.h"
+#include "Extraction/LSDefenseCore.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
 #include "Perception/AISenseConfig_Hearing.h"
@@ -89,6 +90,9 @@ void ALSAIController::OnUnPossess()
 	GetWorldTimerManager().ClearTimer(LoseSightTimerHandle);
 	GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
 	CurrentChaseTarget = nullptr;
+	QualifiedPlayerAggroTargets.Empty();
+	CoreDistractProgress.Empty();
+	OutOfRangeTimer = 0.0f;
 	Super::OnUnPossess();
 }
 
@@ -129,6 +133,16 @@ void ALSAIController::HandleTargetPerceptionUpdated(AActor* Actor, FAIStimulus S
 			return;
 		}
 
+		// 塔防模式下，路过视野或听觉枪声不直接把正在拆核心的怪拉走；仅靠有效伤害累计切换仇恨
+		if (HasActiveObjectiveTarget() && Actor != DefaultObjectiveTarget.Get())
+		{
+			if (!QualifiedPlayerAggroTargets.Contains(Actor))
+			{
+				UpdateBestTarget();
+				return;
+			}
+		}
+
 		// 清除脱失记忆计时
 		GetWorldTimerManager().ClearTimer(LoseSightTimerHandle);
 
@@ -163,6 +177,11 @@ bool ALSAIController::IsValidCombatTarget(const AActor* Candidate) const
 		return false;
 	}
 
+	if (const ALSDefenseCore* Core = Cast<ALSDefenseCore>(Candidate))
+	{
+		return !Core->IsDestroyed();
+	}
+
 	if (const ALSCharacterBase* LSChar = Cast<ALSCharacterBase>(Candidate))
 	{
 		return !LSChar->IsDead() && !LSChar->IsDowned() && !LSChar->IsExtracted();
@@ -177,12 +196,19 @@ float ALSAIController::ComputeMoveAcceptanceRadius() const
 	{
 		return 120.0f;
 	}
+
+	if (CurrentChaseTarget.IsValid() && CurrentChaseTarget->IsA<ALSDefenseCore>())
+	{
+		return FMath::Clamp(ControlledEnemy->GetPreferredAttackRange() * 0.50f, 55.0f, 110.0f);
+	}
+
 	return FMath::Clamp(ControlledEnemy->GetPreferredAttackRange() * 0.65f, 60.0f, 140.0f);
 }
 
 void ALSAIController::UpdateBestTarget()
 {
 	AActor* BestTarget = nullptr;
+	const bool bHasObjective = HasActiveObjectiveTarget();
 
 	// 优先查询敌人的仇恨表组件 (ThreatComponent) 获取最高威胁目标
 	if (ControlledEnemy.IsValid())
@@ -192,12 +218,30 @@ void ALSAIController::UpdateBestTarget()
 			AActor* ThreatTarget = ThreatComp->GetHighestThreatTarget();
 			if (IsValidCombatTarget(ThreatTarget))
 			{
-				BestTarget = ThreatTarget;
+				// 塔防模式下：仅当玩家已达标拉走仇恨且仍在有效追击距离内，才切火玩家；否则坚持打核心
+				if (!bHasObjective || ThreatTarget == DefaultObjectiveTarget.Get())
+				{
+					BestTarget = ThreatTarget;
+				}
+				else if (QualifiedPlayerAggroTargets.Contains(ThreatTarget))
+				{
+					const float Dist2D = FVector::Dist2D(ControlledEnemy->GetActorLocation(), ThreatTarget->GetActorLocation());
+					if (Dist2D <= MaxPlayerAggroDistance)
+					{
+						BestTarget = ThreatTarget;
+					}
+				}
 			}
 		}
 	}
 
-	// 若仇恨表无有效目标，则从感知已看到的合法敌对目标列表中挑选最近者
+	// 塔防模式下若无人拉走仇恨，优先沿兵线推进进攻守护核心
+	if (!BestTarget && bHasObjective)
+	{
+		BestTarget = DefaultObjectiveTarget.Get();
+	}
+
+	// 若仇恨表与守护核心均不可用，则从感知已看到的合法敌对目标列表中挑选最近者
 	if (!BestTarget && AIPerceptionComp && SightConfig)
 	{
 		TArray<AActor*> PerceivedActors;
@@ -223,6 +267,81 @@ void ALSAIController::UpdateBestTarget()
 	if (BestTarget)
 	{
 		ApplyCombatTarget(BestTarget);
+	}
+}
+
+void ALSAIController::SetDefaultObjectiveTarget(AActor* Objective)
+{
+	DefaultObjectiveTarget = IsValidCombatTarget(Objective) ? Objective : nullptr;
+}
+
+bool ALSAIController::HasActiveObjectiveTarget() const
+{
+	return DefaultObjectiveTarget.IsValid() && IsValidCombatTarget(DefaultObjectiveTarget.Get());
+}
+
+void ALSAIController::NotifyDamagedByAttacker(AActor* Attacker, float DamageAmount)
+{
+	if (!ControlledEnemy.IsValid() || ControlledEnemy->IsDead() || !Attacker || !IsValidCombatTarget(Attacker))
+	{
+		return;
+	}
+
+	// 非塔防模式直接交由标准仇恨评估
+	if (!HasActiveObjectiveTarget() || Attacker == DefaultObjectiveTarget.Get())
+	{
+		UpdateBestTarget();
+		return;
+	}
+
+	const float Dist2D = FVector::Dist2D(ControlledEnemy->GetActorLocation(), Attacker->GetActorLocation());
+	// 若已经处于追击该玩家状态并再次受击，重置脱战计时（前提在合理交战距离内）
+	if (QualifiedPlayerAggroTargets.Contains(Attacker))
+	{
+		if (Dist2D <= MaxPlayerAggroDistance)
+		{
+			OutOfRangeTimer = 0.0f;
+		}
+		UpdateBestTarget();
+		return;
+	}
+
+	// 超远距离偷枪不直接把正在冲向核心的近战怪拉走
+	if (Dist2D > MaxPlayerAggroDistance)
+	{
+		return;
+	}
+
+	TPair<int32, float>& Progress = CoreDistractProgress.FindOrAdd(Attacker);
+	Progress.Key += 1;
+	Progress.Value += FMath::Max(0.0f, DamageAmount);
+
+	if (Progress.Key >= HitsToAggroFromCore || Progress.Value >= DamageToAggroFromCore)
+	{
+		QualifiedPlayerAggroTargets.Add(Attacker);
+		OutOfRangeTimer = 0.0f;
+		UpdateBestTarget();
+	}
+}
+
+void ALSAIController::ReturnToObjectiveTarget()
+{
+	OutOfRangeTimer = 0.0f;
+	QualifiedPlayerAggroTargets.Empty();
+	CoreDistractProgress.Empty();
+	GetWorldTimerManager().ClearTimer(LoseSightTimerHandle);
+
+	if (ControlledEnemy.IsValid())
+	{
+		if (ULSThreatComponent* ThreatComp = ControlledEnemy->GetThreatComponent())
+		{
+			ThreatComp->ClearAllThreat();
+		}
+	}
+
+	if (HasActiveObjectiveTarget())
+	{
+		ApplyCombatTarget(DefaultObjectiveTarget.Get());
 	}
 }
 
@@ -333,6 +452,25 @@ void ALSAIController::HandleChaseMonitorTick()
 	}
 
 	AActor* Target = CurrentChaseTarget.Get();
+
+	// 塔防模式下若正在追击玩家，检测玩家是否已经拉开足够距离；超出 MaxPlayerAggroDistance 持续片刻后立即回头继续进攻核心
+	if (HasActiveObjectiveTarget() && Target != DefaultObjectiveTarget.Get())
+	{
+		const float DistToPlayer2D = FVector::Dist2D(ControlledEnemy->GetActorLocation(), Target->GetActorLocation());
+		if (DistToPlayer2D > MaxPlayerAggroDistance)
+		{
+			OutOfRangeTimer += FMath::Max(0.05f, ChaseMonitorInterval);
+			if (OutOfRangeTimer >= PlayerDisengageDelay)
+			{
+				ReturnToObjectiveTarget();
+				return;
+			}
+		}
+		else
+		{
+			OutOfRangeTimer = 0.0f;
+		}
+	}
 
 	// 正在蓄力前摇、前扑出招或硬直期间：保持注视并暂停寻路移动，避免与攻击动作打架
 	if (ControlledEnemy->IsAttackInProgress())
@@ -463,6 +601,13 @@ bool ALSAIController::TryLedgeDropTowardTarget(AActor* Target)
 
 void ALSAIController::HandleLoseSightExpired()
 {
+	// 若存在存活的塔防守护核心且目标不是核心本身，丢失玩家视野后立刻清空玩家仇恨并回转推进拆核心
+	if (HasActiveObjectiveTarget() && CurrentChaseTarget.Get() != DefaultObjectiveTarget.Get())
+	{
+		ReturnToObjectiveTarget();
+		return;
+	}
+
 	GetWorldTimerManager().ClearTimer(ChaseMonitorTimerHandle);
 	CurrentChaseTarget = nullptr;
 	ClearFocus(EAIFocusPriority::Gameplay);

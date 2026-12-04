@@ -130,7 +130,8 @@ void ULSHealthComponent::SetHealthCapRatio(float InRatio)
 	if (CurrentHealth > EffectiveMax)
 	{
 		CurrentHealth = EffectiveMax;
-		OnHealthChanged.Broadcast(CurrentHealth, MaxHealth, true);
+		// 生命恢复上限下调属于状态/上限同步，而非外部受击扣血事件
+		OnHealthChanged.Broadcast(CurrentHealth, MaxHealth, false);
 	}
 }
 
