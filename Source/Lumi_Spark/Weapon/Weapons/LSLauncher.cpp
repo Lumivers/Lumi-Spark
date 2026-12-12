@@ -110,6 +110,9 @@ void ALSLauncher::FireOnce()
 
 	// 由服务端权威扣弹并生成物理榴弹
 	Server_LaunchProjectile(MuzzleLocation, LaunchRotation);
+
+	// 若最后一发榴弹打空且存在备弹，立即自动换弹
+	TryAutoReloadWhenEmpty();
 }
 
 bool ALSLauncher::Server_LaunchProjectile_Validate(const FVector_NetQuantize& MuzzleLoc, const FRotator& LaunchRot)

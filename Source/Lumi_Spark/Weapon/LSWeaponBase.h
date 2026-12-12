@@ -358,6 +358,10 @@ protected:
 	// 开启无限弹药（开启后射击不消耗子弹、备弹无限，免除调试频繁打空哑火）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Ammo")
 	bool bInfiniteAmmo = false;
+
+	// 打空弹匣最后一发后是否立即自动触发换弹（无需再按左键或 R）
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Weapon|Ammo")
+	bool bAutoReloadOnEmpty = true;
 	
 	// --- 程序化武器物理后坐力回冲（开火枪身自身机械后挫与枪口上跳） ---
 	
@@ -480,6 +484,15 @@ protected:
 	
 	// 查询距下一发允许开火的剩余冷却秒数（<= 0 表示可立即开火）
 	float GetRemainingFireCooldown() const;
+
+	// 停止当前开火循环定时器与后坐力状态，但保留玩家的开火按住意图 (bWantsToFire)
+	void StopFiringLoop();
+
+	// 统一启动单发或全自动连射循环（供 StartFire 与 FinishReload 复用）
+	void BeginFireSequence();
+
+	// 若刚打空弹匣最后一发且存在备弹，则立即自动触发换弹
+	bool TryAutoReloadWhenEmpty();
 
 	// 判定命中目标是否为角色/生物实体（用于分流肉体与环境受击反馈）
 	static bool IsCharacterImpactTarget(const AActor* HitActor);

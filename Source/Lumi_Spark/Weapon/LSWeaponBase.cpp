@@ -133,6 +133,11 @@ void ALSWeaponBase::StartFire()
 		return;
 	}
 	
+	BeginFireSequence();
+}
+
+void ALSWeaponBase::BeginFireSequence()
+{
 	// 校验射速冷却，防止半自动疯狂连点或全自动点射突破 FireRate 上限（5ms 容差）
 	const float RemainingCooldown = GetRemainingFireCooldown();
 	if (RemainingCooldown > 0.005f)
@@ -155,12 +160,12 @@ void ALSWeaponBase::StartFire()
 	{
 		RecoilComponent->StartRecoil();
 	}
-	
+
 	// 执行单发或首发送发射击
 	FireOnce();
-	
-	// 全自动模式下启动循环定时器；半自动单发打完立即释放开火状态，避免按住左键不放时卡死后坐力回正
-	if (FireMode == ELSFireMode::FullAuto && FireRate > 0.f)
+
+	// 若打完这一发已立即自动换弹或不再可开火，切勿再挂起全自动循环定时器
+	if (!bIsReloading && CanFire() && FireMode == ELSFireMode::FullAuto && FireRate > 0.f)
 	{
 		const float TimeBetweenShots = 60.f / FireRate;
 		GetWorldTimerManager().SetTimer(FireTimerHandle, this, &ALSWeaponBase::FireOnce, TimeBetweenShots, true);
@@ -197,6 +202,11 @@ bool ALSWeaponBase::IsCharacterImpactTarget(const AActor* HitActor)
 void ALSWeaponBase::StopFire()
 {
 	bWantsToFire = false;
+	StopFiringLoop();
+}
+
+void ALSWeaponBase::StopFiringLoop()
+{
 	bIsFiring = false;
 	GetWorldTimerManager().ClearTimer(FireTimerHandle);
 	
@@ -204,6 +214,17 @@ void ALSWeaponBase::StopFire()
 	{
 		RecoilComponent->StopRecoil();
 	}
+}
+
+bool ALSWeaponBase::TryAutoReloadWhenEmpty()
+{
+	if (bAutoReloadOnEmpty && !bInfiniteAmmo && CurrentAmmo <= 0 && CanReload())
+	{
+		LS_SCREEN_DEBUG(-1, 1.0f, FColor::Orange, TEXT("⚠️ 弹药打光，自动触发换弹！"));
+		Reload();
+		return true;
+	}
+	return false;
 }
 
 void ALSWeaponBase::FireOnce()
@@ -264,6 +285,9 @@ void ALSWeaponBase::FireOnce()
 	
 	// 3，向服务端发送开火请求（服务端权威处理弹药扣除、射线检测、伤害计算）
 	Server_Fire(MuzzleLocation, TraceEnd, bIsADS);
+
+	// 打空最后一发后立即自动换弹，无需玩家再按左键或 R
+	TryAutoReloadWhenEmpty();
 }
 
 void ALSWeaponBase::PlayWeaponSoundAtLocation(USoundBase* Sound, const FVector& Location, float VolumeMultiplier, float PitchMultiplier) const
@@ -681,7 +705,8 @@ float ALSWeaponBase::GetReloadSpeedMultiplier() const
 void ALSWeaponBase::Reload()
 {
 	if (!CanReload()) return;
-	StopFire();
+	// 仅停掉开火循环，保留 bWantsToFire 以便长按左键至换弹结束时无缝续射
+	StopFiringLoop();
 	
 	PlayWeaponSoundAtLocation(ReloadSound, GetActorLocation());
 	
@@ -738,27 +763,7 @@ void ALSWeaponBase::FinishReload()
 	// 如果换弹前玩家一直长按开火键，换弹完成后自动无缝继续全自动射击！
 	if (bWantsToFire && CanFire() && FireMode == ELSFireMode::FullAuto)
 	{
-		// 校验射速冷却，防止半自动疯狂连点或全自动点射突破 FireRate 上限（5ms 容差）
-	const float RemainingCooldown = GetRemainingFireCooldown();
-	if (RemainingCooldown > 0.005f)
-	{
-		if (FireMode == ELSFireMode::FullAuto && FireRate > 0.f)
-		{
-			bIsFiring = true;
-			if (RecoilComponent)
-			{
-				RecoilComponent->StartRecoil();
-			}
-			const float TimeBetweenShots = 60.f / FireRate;
-			GetWorldTimerManager().SetTimer(FireTimerHandle, this, &ALSWeaponBase::FireOnce, TimeBetweenShots, true, RemainingCooldown);
-		}
-		return;
-	}
-
-	bIsFiring = true;
-		FireOnce();
-		const float TimeBetweenShots = 60.f / FireRate;
-		GetWorldTimerManager().SetTimer(FireTimerHandle, this, &ALSWeaponBase::FireOnce, TimeBetweenShots, true);
+		BeginFireSequence();
 	}
 }
 

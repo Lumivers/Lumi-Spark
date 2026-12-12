@@ -185,4 +185,7 @@ void ALSShotgun::FireOnce()
 
 	// 4. 霰弹枪整枪后坐力与开火视听表现
 	PlayLocalFireEffects(bIsADS);
+
+	// 5. 若最后一发打空且存在备弹，立即自动换弹
+	TryAutoReloadWhenEmpty();
 }

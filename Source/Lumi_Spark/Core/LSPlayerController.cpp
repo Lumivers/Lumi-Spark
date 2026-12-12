@@ -150,6 +150,7 @@ void ALSPlayerController::SetupInputComponent()
 		{
 			EnhancedInputComponent->BindAction(IA_Fire, ETriggerEvent::Started, this, &ALSPlayerController::HandleFireStarted);
 			EnhancedInputComponent->BindAction(IA_Fire, ETriggerEvent::Completed, this, &ALSPlayerController::HandleFireCompleted);
+			EnhancedInputComponent->BindAction(IA_Fire, ETriggerEvent::Canceled, this, &ALSPlayerController::HandleFireCompleted);
 		}
 		
 		if (IA_ADS)
