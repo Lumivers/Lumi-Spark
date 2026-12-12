@@ -8,23 +8,31 @@ ULSRecoilComponent::ULSRecoilComponent()
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
 	
-	MaxVerticalPitch = 9.0f;
+	MaxVerticalPitch = 6.0f;
 	RecoverySpeed = 10.5f;
 
-	// 默认弹道序列（前两发温和稳重方便速点，中后段扫射逐渐放大上抬与左右横摆）
+	// 默认 S 型平滑弹道序列：前 3 发点射稳重，中后段每 5 发同向温和推进并过零平滑换向，垂直上抬已收敛约 30%
 	RecoilPattern = {
-		FVector2D(0.00f,  0.38f), // 第1发：精准点射黄金窗，轻微上抬、无水平甩动
-		FVector2D(0.02f,  0.46f), // 第2发：二连短点依然紧凑可控
-		FVector2D(-0.08f, 0.56f), // 第3发：开始进入扫射爬升阶段
-		FVector2D(0.14f,  0.64f), // 第4发：垂直加速上抬并伴随明显横向拉扯
-		FVector2D(-0.24f, 0.66f), // 第5发：大幅左摆
-		FVector2D(0.32f,  0.62f), // 第6发：大幅右摆
-		FVector2D(-0.40f, 0.54f), // 第7发：强横向摆动持续放大
-		FVector2D(0.46f,  0.46f)  // 第8发：未松手将进入高频不稳定扫射区
+		// 第 1~3 发：点射黄金窗，轻度垂直上抬
+		FVector2D( 0.00f, 0.17f),
+		FVector2D( 0.01f, 0.20f),
+		FVector2D( 0.02f, 0.22f),
+		// 第 4~8 发：连续 5 发温和右偏波段
+		FVector2D( 0.05f, 0.24f),
+		FVector2D( 0.08f, 0.25f),
+		FVector2D( 0.10f, 0.24f),
+		FVector2D( 0.08f, 0.22f),
+		FVector2D( 0.04f, 0.21f),
+		// 第 9~13 发：过零平滑切入连续 5 发温和左偏波段
+		FVector2D(-0.04f, 0.20f),
+		FVector2D(-0.08f, 0.19f),
+		FVector2D(-0.10f, 0.18f),
+		FVector2D(-0.08f, 0.17f),
+		FVector2D(-0.04f, 0.17f)
 	};
 }
 
-void ULSRecoilComponent::ConfigureRecoilDefaults(const TArray<FVector2D>& InPattern, float InMultiplier, float InMaxVerticalPitch, float InADSRecoilMultiplier, float InRecoverySpeed, bool bInEnableRecovery, float InRandomSpreadFactor)
+void ULSRecoilComponent::ConfigureRecoilDefaults(const TArray<FVector2D>& InPattern, float InMultiplier, float InMaxVerticalPitch, float InADSRecoilMultiplier, float InRecoverySpeed, bool bInEnableRecovery, float InRandomSpreadFactor, int32 InHorizontalSwayWaveShots, float InSprayHorizontalJitter, float InSprayVerticalClimb)
 {
 	if (!InPattern.IsEmpty())
 	{
@@ -36,6 +44,9 @@ void ULSRecoilComponent::ConfigureRecoilDefaults(const TArray<FVector2D>& InPatt
 	RecoverySpeed = InRecoverySpeed;
 	bEnableRecovery = bInEnableRecovery;
 	RandomSpreadFactor = InRandomSpreadFactor;
+	HorizontalSwayWaveShots = FMath::Max(1, InHorizontalSwayWaveShots);
+	SprayPatternHorizontalJitter = InSprayHorizontalJitter;
+	SprayPatternVerticalClimb = InSprayVerticalClimb;
 }
 
 void ULSRecoilComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -132,13 +143,18 @@ void ULSRecoilComponent::ApplyRecoil(bool bIsADS)
 	}
 	else
 	{
-		// 超过预设弹道（持续全自动扫射中后段）：保留持续上抬压力并交替放大水平横向拉扯
-		const float DirSign = (CurrentPatternIndex % 2 == 0) ? 1.0f : -1.0f;
-		const float HorizontalPull = DirSign * FMath::FRandRange(SprayPatternHorizontalJitter * 0.55f, SprayPatternHorizontalJitter * 1.15f);
+		// 超过预设弹道（持续全自动扫射中后段）：
+		// 使用连续正弦波驱动低频左右摇摆（每 HorizontalSwayWaveShots 发过零平滑换向一次），
+		// 替代逐发奇偶硬翻转导致的 10Hz 高频抽搐，使扫射走势清晰可压枪
+		const int32 PostPatternIdx = CurrentPatternIndex - RecoilPattern.Num();
+		const float HalfWaveShots = static_cast<float>(FMath::Max(1, HorizontalSwayWaveShots));
+		const float WavePhase = (static_cast<float>(PostPatternIdx) + 0.5f) * PI / HalfWaveShots;
+		const float WaveFactor = FMath::Sin(WavePhase);
+		const float HorizontalPull = WaveFactor * SprayPatternHorizontalJitter * FMath::FRandRange(0.75f, 1.15f);
 		ShotOffset = FVector2D(HorizontalPull, SprayPatternVerticalClimb);
 	}
 	
-	// 2. 叠加渐进式随机散布扰动：前几发点射极稳，连射发数越多随机晃动越大
+	// 2. 叠加渐进式随机散布扰动：前几发点射极稳，连射发数越多随机晃动温和放大
 	float ActiveRandomFactor = RandomSpreadFactor;
 	if (CurrentPatternIndex < FirstShotPrecisionCount)
 	{
@@ -147,7 +163,7 @@ void ULSRecoilComponent::ApplyRecoil(bool bIsADS)
 	else
 	{
 		const int32 SprayShots = CurrentPatternIndex - FirstShotPrecisionCount;
-		ActiveRandomFactor *= FMath::Min(2.8f, 1.0f + static_cast<float>(SprayShots) * SprayRandomBoostPerShot);
+		ActiveRandomFactor *= FMath::Min(2.0f, 1.0f + static_cast<float>(SprayShots) * SprayRandomBoostPerShot);
 	}
 
 	const float RandomYaw = FMath::FRandRange(-ActiveRandomFactor, ActiveRandomFactor);

@@ -42,12 +42,12 @@ ALSLauncher::ALSLauncher()
 	if (RecoilComponent)
 	{
 		const TArray<FVector2D> LauncherPattern = {
-			FVector2D(0.20f, 3.40f),
-			FVector2D(-0.30f, 3.20f),
-			FVector2D(0.35f, 3.50f),
-			FVector2D(-0.25f, 3.30f)
+			FVector2D( 0.05f, 3.20f),
+			FVector2D(-0.07f, 3.00f),
+			FVector2D( 0.08f, 3.20f),
+			FVector2D(-0.06f, 3.00f)
 		};
-		RecoilComponent->ConfigureRecoilDefaults(LauncherPattern, 1.0f, 12.0f, 0.72f, 11.5f, true, 0.25f);
+		RecoilComponent->ConfigureRecoilDefaults(LauncherPattern, 1.0f, 12.0f, 0.72f, 11.5f, true, 0.10f, 3, 0.10f, 2.80f);
 	}
 
 	// 默认指定为我们自带的发光火榴弹实体类

@@ -1,4 +1,5 @@
 ﻿#include "LSUHDWidget.h"
+#include "UI/LSSettingsWidget.h"
 #include "Weapon/LSWeaponBase.h"
 #include "Weapon/LSWeaponComponent.h"
 #include "Weapon/LSThrowableComponent.h"
@@ -1571,6 +1572,12 @@ void ULSHUDWidget::RecycleDamagePopEntry(const FLSHUDDamagePopEntry& Entry)
 
 FReply ULSHUDWidget::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
+	if (IsSettingsPanelOpen() && !InKeyEvent.IsRepeat() && InKeyEvent.GetKey() == EKeys::Escape)
+	{
+		SetSettingsPanelVisible(false);
+		return FReply::Handled();
+	}
+
 	if (bIsPauseMenuVisible && !InKeyEvent.IsRepeat()
 		&& (InKeyEvent.GetKey() == EKeys::Escape || InKeyEvent.GetKey() == EKeys::P))
 	{
@@ -2898,7 +2905,8 @@ void ULSHUDWidget::SetupMenuOverlays()
 	{
 		TArray<TPair<FText, FLinearColor>> Specs = {
 			{ FText::FromString(TEXT("继续游戏")), ActionTeal },
-			{ FText::FromString(TEXT("重新开始")), PrimaryBlue },
+			{ FText::FromString(TEXT("系统设置")), PrimaryBlue },
+			{ FText::FromString(TEXT("重新开始")), FLinearColor(0.18f, 0.36f, 0.56f, 0.95f) },
 			{ FText::FromString(TEXT("返回主界面")), FLinearColor(0.20f, 0.30f, 0.44f, 0.95f) },
 			{ FText::FromString(TEXT("退出游戏")), DangerGray }
 		};
@@ -2912,15 +2920,20 @@ void ULSHUDWidget::SetupMenuOverlays()
 			Specs,
 			Buttons);
 		if (Buttons.IsValidIndex(0) && Buttons[0]) Buttons[0]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleResumeMenuClicked);
-		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
-		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleReturnToMenuClicked);
-		if (Buttons.IsValidIndex(3) && Buttons[3]) Buttons[3]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
+		if (Buttons.IsValidIndex(1) && Buttons[1]) Buttons[1]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleSettingsMenuClicked);
+		if (Buttons.IsValidIndex(2) && Buttons[2]) Buttons[2]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleRestartMenuClicked);
+		if (Buttons.IsValidIndex(3) && Buttons[3]) Buttons[3]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleReturnToMenuClicked);
+		if (Buttons.IsValidIndex(4) && Buttons[4]) Buttons[4]->OnClicked.AddDynamic(this, &ULSHUDWidget::HandleQuitMenuClicked);
 	}
 }
 
 void ULSHUDWidget::SetPauseMenuVisible(bool bVisible)
 {
 	bIsPauseMenuVisible = bVisible;
+	if (!bVisible)
+	{
+		SetSettingsPanelVisible(false);
+	}
 	if (bVisible && !PauseMenuOverlay && bEnableEndGameAndPauseMenus)
 	{
 		SetupMenuOverlays();
@@ -2931,11 +2944,73 @@ void ULSHUDWidget::SetPauseMenuVisible(bool bVisible)
 	}
 }
 
+bool ULSHUDWidget::IsSettingsPanelOpen() const
+{
+	return PauseSettingsWidget && PauseSettingsWidget->IsVisible();
+}
+
+void ULSHUDWidget::SetSettingsPanelVisible(bool bVisible)
+{
+	if (bVisible && !PauseSettingsWidget)
+	{
+		if (UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(GetRootWidget()))
+		{
+			PauseSettingsWidget = CreateWidget<ULSSettingsWidget>(this, ULSSettingsWidget::StaticClass(), TEXT("Auto_Overlay_PauseSettings"));
+			if (PauseSettingsWidget)
+			{
+				PauseSettingsWidget->SetVisibility(ESlateVisibility::Collapsed);
+				PauseSettingsWidget->OnSettingsClosed.AddDynamic(this, &ULSHUDWidget::HandleSettingsPanelClosed);
+				if (UCanvasPanelSlot* FullSlot = RootCanvas->AddChildToCanvas(PauseSettingsWidget))
+				{
+					FullSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+					FullSlot->SetOffsets(FMargin(0.0f));
+					FullSlot->SetZOrder(60);
+				}
+			}
+		}
+	}
+
+	if (PauseSettingsWidget)
+	{
+		if (bVisible)
+		{
+			PauseSettingsWidget->RefreshFromSettings();
+			PauseSettingsWidget->SetVisibility(ESlateVisibility::Visible);
+			PauseSettingsWidget->SetKeyboardFocus();
+			if (PauseMenuOverlay)
+			{
+				PauseMenuOverlay->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		}
+		else
+		{
+			PauseSettingsWidget->SetVisibility(ESlateVisibility::Collapsed);
+			if (PauseMenuOverlay)
+			{
+				PauseMenuOverlay->SetVisibility(bIsPauseMenuVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+			}
+		}
+	}
+}
+
 void ULSHUDWidget::HandleResumeMenuClicked()
 {
 	if (ALSPlayerController* PC = GetOwningPlayer<ALSPlayerController>())
 	{
 		PC->SetPauseMenuOpen(false);
+	}
+}
+
+void ULSHUDWidget::HandleSettingsMenuClicked()
+{
+	SetSettingsPanelVisible(true);
+}
+
+void ULSHUDWidget::HandleSettingsPanelClosed()
+{
+	if (PauseMenuOverlay)
+	{
+		PauseMenuOverlay->SetVisibility(bIsPauseMenuVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
 }
 

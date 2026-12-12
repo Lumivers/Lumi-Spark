@@ -10,6 +10,7 @@ class UButton;
 class UHorizontalBox;
 class ULSGameInstance;
 class ULSMainMenuWidget;
+class ULSSettingsWidget;
 class UScrollBox;
 class UProgressBar;
 class UTextBlock;
@@ -110,9 +111,16 @@ private:
 	void PopulateMapCards();
 	void RefreshSelectionDisplay();
 	ULSGameInstance* GetLSGameInstance() const;
+	ULSSettingsWidget* EnsureSettingsOverlay();
 
 	UFUNCTION()
 	void HandleStartButtonClicked();
+
+	UFUNCTION()
+	void HandleOpenSettingsClicked();
+
+	UFUNCTION()
+	void HandleSettingsClosed();
 
 	UFUNCTION()
 	void HandleBackToTitleClicked();
@@ -153,6 +161,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UProgressBar> LoadingProgressBar = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ULSSettingsWidget> SettingsOverlay = nullptr;
 
 	UPROPERTY(Transient)
 	TArray<FLSMenuMapCardWidgets> MapCardWidgets;

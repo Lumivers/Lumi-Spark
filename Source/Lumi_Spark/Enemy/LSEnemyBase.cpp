@@ -46,8 +46,8 @@ ALSEnemyBase::ALSEnemyBase()
 	PhysicalAnimationComponent = CreateDefaultSubobject<UPhysicalAnimationComponent>(TEXT("PhysicalAnimationComp"));
 	if (PhysicalAnimationComponent)
 	{
-		// 延后到 TG_PostPhysics 执行，保证骨骼动画求值与 EndPhysics 混合完全结束后再驱动物理弹簧目标
-		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+		// 保持引擎标准的 TG_PrePhysics：必须在骨骼动画求值之后、Chaos 物理步进与 EndPhysics 混合之前更新 TargetActor
+		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PrePhysics;
 	}
 
 	// 头顶血条组件装配（挂载至胶囊体正上方 + 屏幕空间底部居中对齐，确保上方弹出元素角标时不向下压扁血条）
@@ -70,6 +70,8 @@ ALSEnemyBase::ALSEnemyBase()
 	{
 		GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 		GetMesh()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		GetMesh()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+		GetMesh()->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
 	}
 
 	// 绑定战术 AI 控制器与生成/放置即附身
@@ -225,11 +227,13 @@ void ALSEnemyBase::BeginPlay()
 		MoveComp->RotationRate = FRotator(0.0f, 600.0f, 0.0f);
 	}
 
-	// 初始化骨骼网格体物理受击碰撞及受击闪白材质缓存（忽略 Pawn 避免局部物理骨骼反推自身胶囊体）
+	// 初始化骨骼网格体物理受击碰撞及受击闪白材质缓存（存活期间忽略 Pawn/PhysicsBody/WorldStatic，避免受击晃动的手臂挂蹭墙体或尸体）
 	if (USkeletalMeshComponent* MeshComp = GetMesh())
 	{
 		MeshComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 		MeshComp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		MeshComp->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+		MeshComp->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
 		if (bEnablePhysicalHitReact)
 		{
 			MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
@@ -238,7 +242,7 @@ void ALSEnemyBase::BeginPlay()
 
 	if (PhysicalAnimationComponent)
 	{
-		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+		PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PrePhysics;
 		PhysicalAnimationComponent->SetComponentTickEnabled(false);
 	}
 
@@ -815,6 +819,8 @@ void ALSEnemyBase::OnDeath(AActor* Killer)
 			MeshComp->SetAllBodiesPhysicsBlendWeight(1.0f);
 			MeshComp->SetAllBodiesSimulatePhysics(true);
 			MeshComp->SetSimulatePhysics(true);
+			// 清除死亡瞬间遗留的高速角速度，防止生前受击回弹余波导致布娃娃倒地四肢扭曲
+			MeshComp->SetAllPhysicsAngularVelocityInRadians(FVector::ZeroVector);
 			MeshComp->WakeAllRigidBodies();
 			MeshComp->bBlendPhysics = true;
 
@@ -1153,10 +1159,18 @@ void ALSEnemyBase::StartPhysicalHitReact(const FVector& HitLocation, const FVect
 		return;
 	}
 
+	const double CurrentTime = World->GetTimeSeconds();
+	if (LastPhysicalHitReactTime >= 0.0 && (CurrentTime - LastPhysicalHitReactTime) < static_cast<double>(HitPhysicsCooldown))
+	{
+		return;
+	}
+
 	if (!bIsPhysicalHitReacting)
 	{
 		MeshComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		MeshComp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		MeshComp->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
+		MeshComp->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Ignore);
 		MeshComp->SetAllBodiesBelowSimulatePhysics(HitReactRootBoneName, true, true);
 
 		if (!bPhysicalAnimConfigured)
@@ -1170,8 +1184,7 @@ void ALSEnemyBase::StartPhysicalHitReact(const FVector& HitLocation, const FVect
 			PhysData.MaxLinearForce = 0.0f;
 			PhysData.MaxAngularForce = PhysicalMaxAngularForce;
 
-			// 仅首次触发时绑定骨架并创建一次运动学电机约束，避免每次受击重复增删 Prerequisite 与重建约束
-			PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PostPhysics;
+			PhysicalAnimationComponent->PrimaryComponentTick.TickGroup = TG_PrePhysics;
 			PhysicalAnimationComponent->SetSkeletalMeshComponent(MeshComp);
 			PhysicalAnimationComponent->ApplyPhysicalAnimationSettingsBelow(HitReactRootBoneName, PhysData, true);
 			bPhysicalAnimConfigured = true;
@@ -1179,7 +1192,17 @@ void ALSEnemyBase::StartPhysicalHitReact(const FVector& HitLocation, const FVect
 
 		PhysicalAnimationComponent->SetStrengthMultiplyer(1.0f);
 		PhysicalAnimationComponent->SetComponentTickEnabled(true);
+
+		// 若骨架当前帧 Pose 已就绪，同步刷新一次以立即生成 TargetActor 与电机约束，避免首帧无弹簧约束失稳
+		if (MeshComp->GetSkeletalMeshAsset() &&
+			MeshComp->GetBoneSpaceTransformsView().Num() == MeshComp->GetSkeletalMeshAsset()->GetRefSkeleton().GetNum())
+		{
+			PhysicalAnimationComponent->TickComponent(0.0f, LEVELTICK_All, nullptr);
+		}
 	}
+
+	// 每次触发物理受击冲量前清除上半身残余惯性，防止连击或奔跑挥臂初速度叠加失控
+	ResetUpperBodyPhysicsVelocities(MeshComp);
 
 	MeshComp->SetAllBodiesBelowPhysicsBlendWeight(HitReactRootBoneName, HitPhysicsBlendWeight, false, true);
 	MeshComp->WakeAllRigidBodies();
@@ -1193,10 +1216,22 @@ void ALSEnemyBase::StartPhysicalHitReact(const FVector& HitLocation, const FVect
 	ImpulseDir = ImpulseDir.GetSafeNormal();
 
 	const FName TargetBone = ResolveHitReactionBoneName(MeshComp, HitLocation, HitBoneName);
-	const FVector ImpulseVelocity = ImpulseDir * (HitImpulseStrength * ArmorScale);
+	// 对头部与上臂做温和缩放，保留清晰撤肩/仰头幅度且不至于甩折关节
+	float BoneImpulseScale = 1.0f;
+	if (TargetBone == FName(TEXT("head")) || TargetBone == FName(TEXT("neck_01")))
+	{
+		BoneImpulseScale = 0.80f;
+	}
+	else if (TargetBone == FName(TEXT("upperarm_l")) || TargetBone == FName(TEXT("upperarm_r")))
+	{
+		BoneImpulseScale = 0.85f;
+	}
+
+	const FVector ImpulseVelocity = ImpulseDir * (HitImpulseStrength * ArmorScale * BoneImpulseScale);
 	MeshComp->AddImpulse(ImpulseVelocity, TargetBone, true);
 
-	HitReactStartTime = World->GetTimeSeconds();
+	LastPhysicalHitReactTime = CurrentTime;
+	HitReactStartTime = CurrentTime;
 	bIsPhysicalHitReacting = true;
 }
 
@@ -1257,7 +1292,9 @@ void ALSEnemyBase::UpdateHitFeedback()
 		else if (USkeletalMeshComponent* MeshComp = GetMesh())
 		{
 			const float Progress = FMath::Clamp(Elapsed / HitPhysicsDuration, 0.0f, 1.0f);
-			const float CurrentWeight = FMath::InterpEaseOut(HitPhysicsBlendWeight, 0.0f, Progress, 2.0f);
+			// 前 25% 窗口保持峰值混合权重让物理摆幅完整打出来，随后平滑 EaseInOut 归零回到奔跑动画
+			const float DecayAlpha = FMath::Clamp((Progress - 0.25f) / 0.75f, 0.0f, 1.0f);
+			const float CurrentWeight = FMath::InterpEaseInOut(HitPhysicsBlendWeight, 0.0f, DecayAlpha, 2.0f);
 			MeshComp->SetAllBodiesBelowPhysicsBlendWeight(HitReactRootBoneName, CurrentWeight, false, true);
 		}
 	}
@@ -1344,10 +1381,12 @@ void ALSEnemyBase::StopPhysicalHitReact()
 
 	if (PhysicalAnimationComponent)
 	{
-		// 仅关闭电机强度与 Tick，保留约束缓存供下次受击零重建复用（死亡 OnDeath 时再彻底置空）
+		// 关闭电机强度与 Tick 并释放 TargetActor/约束，避免下次怪物位移到新坐标后再受击时产生跨帧强拉畸变
 		PhysicalAnimationComponent->SetStrengthMultiplyer(0.0f);
 		PhysicalAnimationComponent->SetComponentTickEnabled(false);
+		PhysicalAnimationComponent->SetSkeletalMeshComponent(nullptr);
 	}
+	bPhysicalAnimConfigured = false;
 
 	if (!bIsDead)
 	{
@@ -1360,6 +1399,25 @@ void ALSEnemyBase::StopPhysicalHitReact()
 			}
 		}
 	}
+}
+
+void ALSEnemyBase::ResetUpperBodyPhysicsVelocities(USkeletalMeshComponent* MeshComp) const
+{
+	if (!MeshComp || MeshComp->GetBoneIndex(HitReactRootBoneName) == INDEX_NONE)
+	{
+		return;
+	}
+
+	const FVector BaseLinearVel = GetVelocity();
+	MeshComp->ForEachBodyBelow(HitReactRootBoneName, true, false, [&BaseLinearVel](FBodyInstance* BodyInst)
+	{
+		if (BodyInst && BodyInst->bSimulatePhysics && BodyInst->IsValidBodyInstance())
+		{
+			// 线速度对齐角色当前整体移动速度，避免把奔跑中的上半身拽回零速；只清空异常旋转角速度
+			BodyInst->SetLinearVelocity(BaseLinearVel, false, false);
+			BodyInst->SetAngularVelocityInRadians(FVector::ZeroVector, false, false);
+		}
+	});
 }
 
 FName ALSEnemyBase::ResolveHitReactionBoneName(USkeletalMeshComponent* MeshComp, const FVector& HitLocation, FName HitBoneName) const
@@ -1379,6 +1437,28 @@ FName ALSEnemyBase::ResolveHitReactionBoneName(USkeletalMeshComponent* MeshComp,
 
 	auto ResolveValidUpperBodyBone = [&](FName CandidateName) -> FName
 	{
+		// 击中手掌/前臂/锁骨等轻盈末梢骨骼时向上归并到上臂或上胸骨，避免整条手臂甩鞭式抽搐
+		auto NormalizeExtremityBone = [&](FName InBone) -> FName
+		{
+			if (InBone == FName(TEXT("hand_l")) || InBone == FName(TEXT("lowerarm_l")) || InBone == FName(TEXT("clavicle_l")))
+			{
+				const FName UpperArmL(TEXT("upperarm_l"));
+				if (PhysAsset->FindBodyIndex(UpperArmL) != INDEX_NONE)
+				{
+					return UpperArmL;
+				}
+			}
+			else if (InBone == FName(TEXT("hand_r")) || InBone == FName(TEXT("lowerarm_r")) || InBone == FName(TEXT("clavicle_r")))
+			{
+				const FName UpperArmR(TEXT("upperarm_r"));
+				if (PhysAsset->FindBodyIndex(UpperArmR) != INDEX_NONE)
+				{
+					return UpperArmR;
+				}
+			}
+			return InBone;
+		};
+
 		int32 BoneIndex = RefSkeleton.FindBoneIndex(CandidateName);
 		while (BoneIndex != INDEX_NONE)
 		{
@@ -1391,7 +1471,7 @@ FName ALSEnemyBase::ResolveHitReactionBoneName(USkeletalMeshComponent* MeshComp,
 			const FName CurrentName = RefSkeleton.GetBoneName(BoneIndex);
 			if (PhysAsset->FindBodyIndex(CurrentName) != INDEX_NONE)
 			{
-				return CurrentName;
+				return NormalizeExtremityBone(CurrentName);
 			}
 
 			if (BoneIndex == RootBoneIndex)

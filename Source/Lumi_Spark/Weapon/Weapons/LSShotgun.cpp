@@ -49,16 +49,16 @@ ALSShotgun::ALSShotgun()
 	MaxRecoilKickDistance = 4.2f;
 	ADSRecoilKickMultiplier = 0.6f;
 
-	// 霰弹枪专用镜头后坐力：高单发上抬 + 明显随机横摆（默认开启回正以保持泵动节奏，可在 BP_Shotgun 自由调整）
+	// 霰弹枪专用镜头后坐力：保留重型垂直上抬冲击，收敛过大的随机横摆以免准星偏离目标过多
 	if (RecoilComponent)
 	{
 		const TArray<FVector2D> ShotgunPattern = {
-			FVector2D(0.15f, 2.20f),
-			FVector2D(-0.25f, 2.00f),
-			FVector2D(0.30f, 1.80f),
-			FVector2D(-0.20f, 1.60f)
+			FVector2D( 0.06f, 2.10f),
+			FVector2D(-0.08f, 1.90f),
+			FVector2D( 0.10f, 1.80f),
+			FVector2D(-0.07f, 1.70f)
 		};
-		RecoilComponent->ConfigureRecoilDefaults(ShotgunPattern, 1.0f, 10.0f, 0.65f, 6.5f, true, 0.22f);
+		RecoilComponent->ConfigureRecoilDefaults(ShotgunPattern, 1.0f, 10.0f, 0.65f, 6.5f, true, 0.10f, 3, 0.10f, 1.60f);
 	}
 }
 

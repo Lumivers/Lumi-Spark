@@ -1,4 +1,5 @@
 #include "UI/LSMainMenuWidget.h"
+#include "UI/LSSettingsWidget.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateColorBrush.h"
 #include "Components/Border.h"
@@ -87,10 +88,18 @@ void ULSMainMenuWidget::NativeConstruct()
 
 FReply ULSMainMenuWidget::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
-	if (InKeyEvent.GetKey() == EKeys::Escape && PageSwitcher && PageSwitcher->GetActiveWidgetIndex() == 1)
+	if (!InKeyEvent.IsRepeat() && InKeyEvent.GetKey() == EKeys::Escape)
 	{
-		SwitchToPage(0);
-		return FReply::Handled();
+		if (SettingsOverlay && SettingsOverlay->IsVisible())
+		{
+			SettingsOverlay->CloseSettingsPanel();
+			return FReply::Handled();
+		}
+		if (PageSwitcher && PageSwitcher->GetActiveWidgetIndex() == 1)
+		{
+			SwitchToPage(0);
+			return FReply::Handled();
+		}
 	}
 	return Super::NativeOnPreviewKeyDown(InGeometry, InKeyEvent);
 }
@@ -241,6 +250,17 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 	StartBtn->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleStartButtonClicked);
 	StartBtnSize->SetContent(StartBtn);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(StartBtnSize))
+	{
+		S->SetHorizontalAlignment(HAlign_Center);
+		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 14.0f));
+	}
+
+	USizeBox* SettingsBtnSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+	SettingsBtnSize->SetWidthOverride(320.0f);
+	UButton* SettingsBtn = CreateActionButton(FName("Btn_TitleSettings"), FText::FromString(TEXT("系统设置")), LSMenuColors::ActionBlue, 16, FMargin(24.0f, 12.0f));
+	SettingsBtn->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleOpenSettingsClicked);
+	SettingsBtnSize->SetContent(SettingsBtn);
+	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(SettingsBtnSize))
 	{
 		S->SetHorizontalAlignment(HAlign_Center);
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 14.0f));
@@ -711,9 +731,54 @@ void ULSMainMenuWidget::SwitchToPage(int32 PageIndex)
 	}
 }
 
+ULSSettingsWidget* ULSMainMenuWidget::EnsureSettingsOverlay()
+{
+	if (SettingsOverlay)
+	{
+		return SettingsOverlay;
+	}
+
+	UCanvasPanel* RootCanvas = Cast<UCanvasPanel>(WidgetTree ? WidgetTree->RootWidget : nullptr);
+	if (!RootCanvas)
+	{
+		return nullptr;
+	}
+
+	SettingsOverlay = CreateWidget<ULSSettingsWidget>(this, ULSSettingsWidget::StaticClass(), TEXT("MenuSettingsOverlay"));
+	if (SettingsOverlay)
+	{
+		SettingsOverlay->SetVisibility(ESlateVisibility::Collapsed);
+		SettingsOverlay->OnSettingsClosed.AddDynamic(this, &ULSMainMenuWidget::HandleSettingsClosed);
+
+		if (UCanvasPanelSlot* OverlaySlot = RootCanvas->AddChildToCanvas(SettingsOverlay))
+		{
+			OverlaySlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+			OverlaySlot->SetOffsets(FMargin(0.0f));
+			OverlaySlot->SetZOrder(20);
+		}
+	}
+
+	return SettingsOverlay;
+}
+
 void ULSMainMenuWidget::HandleStartButtonClicked()
 {
 	SwitchToPage(1);
+}
+
+void ULSMainMenuWidget::HandleOpenSettingsClicked()
+{
+	if (ULSSettingsWidget* SettingsPanel = EnsureSettingsOverlay())
+	{
+		SettingsPanel->RefreshFromSettings();
+		SettingsPanel->SetVisibility(ESlateVisibility::Visible);
+		SettingsPanel->SetKeyboardFocus();
+	}
+}
+
+void ULSMainMenuWidget::HandleSettingsClosed()
+{
+	SetKeyboardFocus();
 }
 
 void ULSMainMenuWidget::HandleBackToTitleClicked()

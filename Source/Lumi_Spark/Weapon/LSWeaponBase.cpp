@@ -1472,10 +1472,10 @@ void ALSWeaponBase::ApplyProceduralRecoilKick(bool bIsADS)
 	CurrentRecoilKickLoc.X = FMath::Clamp(CurrentRecoilKickLoc.X - EffectiveKickDist, -MaxRecoilKickDistance, 0.0f);
 	CurrentRecoilKickLoc.Z = FMath::Clamp(CurrentRecoilKickLoc.Z + (0.12f * ADSMod), 0.0f, 0.6f);
 
-	// 2. 枪口上挑与横摆：Pitch 仰角瞬时微上挑（与躯干脊椎仰角自然叠加），随机微量横偏晃动
+	// 2. 枪口上挑与横摆：Pitch 仰角瞬时微上挑（与躯干脊椎仰角自然叠加），横偏与侧倾加上界限防止连发失控偏移
 	CurrentRecoilKickRot.Pitch = FMath::Clamp(CurrentRecoilKickRot.Pitch + EffectiveKickPitch, 0.0f, 3.5f);
-	CurrentRecoilKickRot.Yaw += FMath::FRandRange(-EffectiveKickYaw, EffectiveKickYaw);
-	CurrentRecoilKickRot.Roll += FMath::FRandRange(-EffectiveKickYaw * 0.5f, EffectiveKickYaw * 0.5f);
+	CurrentRecoilKickRot.Yaw = FMath::Clamp(CurrentRecoilKickRot.Yaw + FMath::FRandRange(-EffectiveKickYaw, EffectiveKickYaw), -2.0f, 2.0f);
+	CurrentRecoilKickRot.Roll = FMath::Clamp(CurrentRecoilKickRot.Roll + FMath::FRandRange(-EffectiveKickYaw * 0.5f, EffectiveKickYaw * 0.5f), -1.2f, 1.2f);
 }
 
 void ALSWeaponBase::ResetAttachTransformCache()

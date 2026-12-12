@@ -1,4 +1,5 @@
 #include "Core/LSGameInstance.h"
+#include "Core/LSGameUserSettings.h"
 #include "Kismet/GameplayStatics.h"
 #include "MoviePlayer.h"
 #include "ShaderPipelineCache.h"
@@ -195,6 +196,12 @@ void ULSGameInstance::Init()
 	{
 		PreLoadMapDelegateHandle = FCoreUObjectDelegates::PreLoadMap.AddUObject(this, &ULSGameInstance::HandlePreLoadMap);
 		PostLoadMapDelegateHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &ULSGameInstance::HandlePostLoadMap);
+
+		if (ULSGameUserSettings* UserSettings = ULSGameUserSettings::GetLSGameUserSettings())
+		{
+			// 编辑器 PIE 下不强行覆盖视口渲染 CVar，打包/独立运行模式立即应用全部用户画质与音频设置
+			UserSettings->ApplyRuntimeAudioAndCVars(!GIsEditor);
+		}
 	}
 }
 
@@ -338,6 +345,7 @@ void ULSGameInstance::StartAsyncLevelPreload(const FLSRaidMapInfo& MapInfo)
 	GetTimerManager().ClearTimer(PreloadPollTimerHandle);
 	PreloadPackageNames.Reset();
 	CompletedPreloadPackages = 0;
+	TotalPreloadPackages = 0;
 	PreloadProgress = 0.05f;
 	PendingPreloadLevelPath = MapInfo.LevelPath;
 	PendingPreloadMapDisplayName = MapInfo.DisplayName;
@@ -345,6 +353,13 @@ void ULSGameInstance::StartAsyncLevelPreload(const FLSRaidMapInfo& MapInfo)
 	bIsPreloadingLevel = true;
 	PreloadStartTimeSeconds = FPlatformTime::Seconds();
 
+#if WITH_EDITOR
+	// 编辑器模式下加载未烘焙资产时，UE 5.4 并发 LoadPackageAsync 会在 OnEndLoadPackage 阶段触发
+	// AnimationData 插件 (UncookedOnly) 的 OnAnimModelLoaded -> GetObjectBinding() 空指针竞态断言。
+	// 因此编辑器/PIE 中跳过并发异步预加载，保留短时加载过渡并在随后由 OpenLevel 同步切图；
+	// 打包版 (!WITH_EDITOR) 无该编辑器模块且资产已烘焙，仍完整执行下列异步预加载。
+	PreloadStatusText = FText::FromString(TEXT("编辑器环境准备切换关卡... 5%"));
+#else
 	// 需要同步提前预热的战斗高频资源，避免落地开火/丢雷瞬间卡顿
 	TArray<FString> PackagePathsToPreload;
 	PackagePathsToPreload.Add(MapInfo.LevelPath.ToString());
@@ -366,6 +381,7 @@ void ULSGameInstance::StartAsyncLevelPreload(const FLSRaidMapInfo& MapInfo)
 		FLoadPackageAsyncDelegate CompletionDelegate = FLoadPackageAsyncDelegate::CreateUObject(this, &ULSGameInstance::HandlePreloadAssetFinished);
 		LoadPackageAsync(PkgPath, CompletionDelegate);
 	}
+#endif
 
 	GetTimerManager().SetTimer(PreloadPollTimerHandle, this, &ULSGameInstance::HandlePreloadProgressTick, 0.03f, true);
 }

@@ -31,20 +31,28 @@ ALSRifle::ALSRifle()
 	SpreadRecoveryRate = 8.5f;          // 停火速点间隙迅速回正
 	ADSSpreadMultiplier = 0.30f;
 
-	// 步枪专用镜头后坐力：前两发温和无横甩适合速点，连射后段加重上抬与横向摆动；开启停火平滑回弹
+	// 步枪专用镜头后坐力：前 3 发点射稳重、中后段每 5 发同向平滑 S 型波浪推进（避免逐发抽搐），衔接低频正弦扫射
 	if (RecoilComponent)
 	{
 		const TArray<FVector2D> RiflePattern = {
-			FVector2D(0.00f,  0.38f),
-			FVector2D(0.02f,  0.46f),
-			FVector2D(-0.08f, 0.56f),
-			FVector2D(0.14f,  0.64f),
-			FVector2D(-0.24f, 0.66f),
-			FVector2D(0.32f,  0.62f),
-			FVector2D(-0.40f, 0.54f),
-			FVector2D(0.46f,  0.46f)
+			// 第 1~3 发：点射黄金窗，轻度垂直上抬
+			FVector2D( 0.00f, 0.17f),
+			FVector2D( 0.01f, 0.20f),
+			FVector2D( 0.02f, 0.22f),
+			// 第 4~8 发：连续 5 发温和右偏波段
+			FVector2D( 0.05f, 0.24f),
+			FVector2D( 0.08f, 0.25f),
+			FVector2D( 0.10f, 0.24f),
+			FVector2D( 0.08f, 0.22f),
+			FVector2D( 0.04f, 0.21f),
+			// 第 9~13 发：过零平滑切入连续 5 发温和左偏波段
+			FVector2D(-0.04f, 0.20f),
+			FVector2D(-0.08f, 0.19f),
+			FVector2D(-0.10f, 0.18f),
+			FVector2D(-0.08f, 0.17f),
+			FVector2D(-0.04f, 0.17f)
 		};
-		RecoilComponent->ConfigureRecoilDefaults(RiflePattern, 1.0f, 9.0f, 0.72f, 10.5f, true, 0.12f);
+		RecoilComponent->ConfigureRecoilDefaults(RiflePattern, 1.0f, 6.0f, 0.72f, 10.5f, true, 0.06f, 5, 0.12f, 0.14f);
 	}
 
 	// 步枪战术飞行弹道参数（800 m/s 高初速，2.0 米尾迹，开启飞行受击时钟同步）

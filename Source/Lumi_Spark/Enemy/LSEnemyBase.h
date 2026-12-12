@@ -167,6 +167,7 @@ protected:
 	void UpdateHitFeedback();
 	void StopHitFlash();
 	void StopPhysicalHitReact();
+	void ResetUpperBodyPhysicsVelocities(USkeletalMeshComponent* MeshComp) const;
 	void EnsureFlashMaterialsCached();
 	void ApplyTelegraphTint(const FLinearColor& TintColor, float BlendAlpha);
 	void ClearTelegraphTint();
@@ -292,13 +293,17 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics")
 	FName HitReactFallbackBoneName = FName(TEXT("spine_02"));
 
+	/** 局部物理受击响应触发冷却（秒，默认 0.14 秒；与视觉闪白分离，步枪 0.10s 连射下按节奏每隔一发触发一次后仰而不连续叠爆） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", UIMin = "0.0"))
+	float HitPhysicsCooldown = 0.14f;
+
 	/** 受击瞬间施加给受力骨骼的速度冲量（cm/s，忽略骨骼质量以保持各部位受力一致） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", UIMin = "0.0"))
-	float HitImpulseStrength = 520.0f;
+	float HitImpulseStrength = 340.0f;
 
 	/** 受击冲量附加竖直仰角偏移系数（赋予胸/肩中弹时更明显的一震与仰头感） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float HitImpulseUpwardBias = 0.18f;
+	float HitImpulseUpwardBias = 0.16f;
 
 	/** 霸体状态（Elite/Boss）下物理受击冲量缩放倍率（0 表示霸体完全不晃，0.25 保留轻微震颤） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -306,23 +311,23 @@ protected:
 
 	/** 局部物理受击从峰值混合权重平滑回正的总持续时间（秒） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.05", UIMin = "0.05"))
-	float HitPhysicsDuration = 0.28f;
+	float HitPhysicsDuration = 0.24f;
 
-	/** 受击瞬间物理动画混合权重峰值（0~1，1 为纯物理弹簧驱动） */
+	/** 受击瞬间物理动画混合权重峰值（0~1，保留部分动画约束的同时保证明显的受击偏移表现） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float HitPhysicsBlendWeight = 0.85f;
+	float HitPhysicsBlendWeight = 0.68f;
 
 	/** 物理弹簧姿态恢复刚度（越大回弹越快越硬朗，越小越绵软） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "10.0"))
-	float PhysicalOrientationStrength = 1200.0f;
+	float PhysicalOrientationStrength = 850.0f;
 
 	/** 物理弹簧角速度阻尼（抑制回弹时的余震颤抖） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0"))
-	float PhysicalAngularVelocityStrength = 120.0f;
+	float PhysicalAngularVelocityStrength = 85.0f;
 
-	/** 物理弹簧最大力矩限制（0 表示不限制上限） */
+	/** 物理弹簧最大力矩限制（防止极限角偏移时电机产生无限大力矩爆弹；0 表示不限制） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Physics", meta = (ClampMin = "0.0"))
-	float PhysicalMaxAngularForce = 0.0f;
+	float PhysicalMaxAngularForce = 2500.0f;
 
 	/** 是否启用受击瞬间材质闪白 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Enemy|HitFeedback|Flash")
@@ -419,6 +424,7 @@ protected:
 
 	FTimerHandle HitFeedbackTimerHandle;
 	double LastHitFeedbackTime = -1.0;
+	double LastPhysicalHitReactTime = -1.0;
 	double HitFlashStartTime = -1.0;
 	double HitReactStartTime = -1.0;
 	bool bIsHitFlashing = false;

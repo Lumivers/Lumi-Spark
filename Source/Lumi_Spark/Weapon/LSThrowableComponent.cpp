@@ -6,16 +6,40 @@
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/GameplayStaticsTypes.h"
 #include "GameFramework/ProjectileMovementComponent.h"
-#include "DrawDebugHelpers.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 
 ULSThrowableComponent::ULSThrowableComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
-	PrimaryComponentTick.bStartWithTickEnabled = false; // 初始休眠，按住 G 才激活 Tick
+	PrimaryComponentTick.bStartWithTickEnabled = false; // 初始休眠，按住 E / G 才激活 Tick
 	SetIsReplicatedByDefault(true);
 
 	// 战术道具默认装配：引力涡流聚怪手雷 (ALSGrenade_Anemo)
 	DefaultGrenadeClass = ALSGrenade_Anemo::StaticClass();
+
+	// 绑定引擎基础几何体与 ISM 兼容材质，保证 Shipping 打包版 Cooker 必定收录
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylinderMeshFinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	if (CylinderMeshFinder.Succeeded())
+	{
+		TrajectorySegmentMesh = CylinderMeshFinder.Object;
+	}
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMeshFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (SphereMeshFinder.Succeeded())
+	{
+		ImpactMarkerMesh = SphereMeshFinder.Object;
+	}
+
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> BasicMatFinder(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	if (BasicMatFinder.Succeeded())
+	{
+		TrajectoryMaterial = BasicMatFinder.Object;
+	}
 }
 
 void ULSThrowableComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -28,6 +52,28 @@ void ULSThrowableComponent::BeginPlay()
 {
 	Super::BeginPlay();
 	SetComponentTickEnabled(false);
+}
+
+void ULSThrowableComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	bIsAimingThrow = false;
+	SetComponentTickEnabled(false);
+
+	auto DestroyVisualComp = [](UPrimitiveComponent* Comp)
+	{
+		if (IsValid(Comp))
+		{
+			Comp->DestroyComponent();
+		}
+	};
+	DestroyVisualComp(TrajectoryArcISM);
+	DestroyVisualComp(LandingRingISM);
+	DestroyVisualComp(LandingPointMesh);
+	TrajectoryArcISM = nullptr;
+	LandingRingISM = nullptr;
+	LandingPointMesh = nullptr;
+
+	Super::EndPlay(EndPlayReason);
 }
 
 void ULSThrowableComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -65,6 +111,9 @@ void ULSThrowableComponent::StartAimingThrow()
 	{
 		Char->AddGameplayTag(LSTags::TAG_State_AimingThrow);
 	}
+
+	// 按下瞬间立刻计算一帧轨迹，避免首帧等待下一次 Tick 才出现
+	UpdateTrajectoryPrediction();
 }
 
 void ULSThrowableComponent::StopAimingThrow(bool bCancel)
@@ -73,6 +122,7 @@ void ULSThrowableComponent::StopAimingThrow(bool bCancel)
 
 	bIsAimingThrow = false;
 	SetComponentTickEnabled(false); // 投掷完成立即关闭 Tick 节省性能
+	HideTrajectoryVisuals();
 
 	if (ALSCharacterBase* Char = Cast<ALSCharacterBase>(GetOwner()))
 	{
@@ -147,22 +197,229 @@ void ULSThrowableComponent::UpdateTrajectoryPrediction()
 		PathPoints.Add(Point.Location);
 	}
 
-	// 实时绘制一帧时长的绿色平滑抛物线
-	for (int32 i = 0; i < PathPoints.Num() - 1; ++i)
-	{
-		DrawDebugLine(GetWorld(), PathPoints[i], PathPoints[i + 1], FColor::Emerald, false, -1.0f, 0, 2.5f);
-	}
-
-	// 落地落点瞄准圈
-	if (bHit)
-	{
-		const FVector HitPoint = Result.HitResult.ImpactPoint;
-		const FVector HitNormal = Result.HitResult.ImpactNormal;
-		DrawDebugCircle(GetWorld(), HitPoint + HitNormal * 2.0f, 50.0f, 16, FColor::Cyan, false, -1.0f, 0, 2.0f, HitNormal, FVector::CrossProduct(HitNormal, FVector::ForwardVector).GetSafeNormal());
-		DrawDebugPoint(GetWorld(), HitPoint, 8.0f, FColor::Red, false, -1.0f, 0);
-	}
+	UpdateTrajectoryVisuals(PathPoints, Result.HitResult, bHit);
 
 	OnThrowTrajectoryUpdated.Broadcast(PathPoints, Result.HitResult, bHit);
+}
+
+void ULSThrowableComponent::ConfigureVisualPrimitive(UPrimitiveComponent* PrimComp, UMaterialInterface* Material) const
+{
+	if (!PrimComp)
+	{
+		return;
+	}
+
+	// 使用绝对世界变换，确保人物移动/转身时实例坐标系不会被角色双重变换
+	PrimComp->SetUsingAbsoluteLocation(true);
+	PrimComp->SetUsingAbsoluteRotation(true);
+	PrimComp->SetUsingAbsoluteScale(true);
+	PrimComp->SetWorldTransform(FTransform::Identity);
+	PrimComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	PrimComp->SetCollisionResponseToAllChannels(ECR_Ignore);
+	PrimComp->SetGenerateOverlapEvents(false);
+	PrimComp->SetCastShadow(false);
+	PrimComp->bCastDynamicShadow = false;
+	PrimComp->bAffectDistanceFieldLighting = false;
+	PrimComp->bAffectDynamicIndirectLighting = false;
+	PrimComp->SetReceivesDecals(false);
+	PrimComp->SetCanEverAffectNavigation(false);
+	PrimComp->SetVisibility(false);
+
+	if (Material)
+	{
+		PrimComp->SetMaterial(0, Material);
+	}
+}
+
+void ULSThrowableComponent::EnsureTrajectoryVisualComponents()
+{
+	AActor* OwnerActor = GetOwner();
+	APawn* OwnerPawn = Cast<APawn>(OwnerActor);
+	if (!OwnerActor || !OwnerActor->GetRootComponent() || !OwnerPawn || !OwnerPawn->IsLocallyControlled() || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	auto CreateTintedDynamicMat = [this](const FLinearColor& Tint) -> UMaterialInterface*
+	{
+		if (!TrajectoryMaterial)
+		{
+			return nullptr;
+		}
+		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(TrajectoryMaterial, this);
+		if (MID)
+		{
+			MID->SetVectorParameterValue(FName("Color"), Tint);
+			MID->SetScalarParameterValue(FName("Roughness"), 1.0f);
+		}
+		return MID;
+	};
+
+	if (!TrajectoryArcISM && TrajectorySegmentMesh)
+	{
+		TrajectoryArcISM = NewObject<UInstancedStaticMeshComponent>(OwnerActor, NAME_None, RF_Transient);
+		TrajectoryArcISM->SetStaticMesh(TrajectorySegmentMesh);
+		TrajectoryArcISM->SetupAttachment(OwnerActor->GetRootComponent());
+		ConfigureVisualPrimitive(TrajectoryArcISM, CreateTintedDynamicMat(TrajectoryArcColor));
+		TrajectoryArcISM->RegisterComponent();
+	}
+
+	if (!LandingRingISM && TrajectorySegmentMesh)
+	{
+		LandingRingISM = NewObject<UInstancedStaticMeshComponent>(OwnerActor, NAME_None, RF_Transient);
+		LandingRingISM->SetStaticMesh(TrajectorySegmentMesh);
+		LandingRingISM->SetupAttachment(OwnerActor->GetRootComponent());
+		ConfigureVisualPrimitive(LandingRingISM, CreateTintedDynamicMat(LandingRingColor));
+		LandingRingISM->RegisterComponent();
+	}
+
+	if (!LandingPointMesh && ImpactMarkerMesh)
+	{
+		LandingPointMesh = NewObject<UStaticMeshComponent>(OwnerActor, NAME_None, RF_Transient);
+		LandingPointMesh->SetStaticMesh(ImpactMarkerMesh);
+		LandingPointMesh->SetupAttachment(OwnerActor->GetRootComponent());
+		ConfigureVisualPrimitive(LandingPointMesh, CreateTintedDynamicMat(LandingPointColor));
+		LandingPointMesh->RegisterComponent();
+	}
+}
+
+void ULSThrowableComponent::UpdateTrajectoryVisuals(const TArray<FVector>& PathPoints, const FHitResult& HitResult, bool bHit)
+{
+	EnsureTrajectoryVisualComponents();
+
+	// 1. 刷新抛物线虚线弧段实例（Cylinder 默认高 100cm、直径 100cm，沿局部 Z 轴延伸）
+	if (TrajectoryArcISM)
+	{
+		TrajectoryArcISM->ClearInstances();
+		if (PathPoints.Num() >= 2)
+		{
+			TArray<FTransform> ArcTransforms;
+			ArcTransforms.Reserve(PathPoints.Num() - 1);
+
+			const float DiameterScale = FMath::Max(0.5f, TrajectoryTubeDiameter) / 100.0f;
+			const float FillRatio = FMath::Clamp(TrajectoryDashFillRatio, 0.25f, 1.05f);
+
+			for (int32 i = 0; i < PathPoints.Num() - 1; ++i)
+			{
+				const FVector& P0 = PathPoints[i];
+				const FVector& P1 = PathPoints[i + 1];
+				const FVector SegmentDelta = P1 - P0;
+				const float SegmentLen = SegmentDelta.Size();
+				if (SegmentLen <= 1.0f)
+				{
+					continue;
+				}
+
+				const FVector SegmentDir = SegmentDelta / SegmentLen;
+				const FQuat SegmentRot = FRotationMatrix::MakeFromZ(SegmentDir).ToQuat();
+				const FVector SegmentMid = (P0 + P1) * 0.5f;
+				const FVector SegmentScale(DiameterScale, DiameterScale, (SegmentLen * FillRatio) / 100.0f);
+				ArcTransforms.Emplace(SegmentRot, SegmentMid, SegmentScale);
+			}
+
+			if (!ArcTransforms.IsEmpty())
+			{
+				TrajectoryArcISM->AddInstances(ArcTransforms, false, true);
+				TrajectoryArcISM->SetVisibility(true);
+			}
+			else
+			{
+				TrajectoryArcISM->SetVisibility(false);
+			}
+		}
+		else
+		{
+			TrajectoryArcISM->SetVisibility(false);
+		}
+	}
+
+	// 2. 刷新落点贴地圆环与中心落点标（沿表面法线略微抬高 2.5cm 避免与白模地面 Z-Fighting 闪烁）
+	if (bHit)
+	{
+		const FVector HitNormal = HitResult.ImpactNormal.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+		const FVector RingCenter = HitResult.ImpactPoint + HitNormal * 2.5f;
+
+		if (LandingRingISM)
+		{
+			LandingRingISM->ClearInstances();
+
+			const int32 SegCount = FMath::Clamp(LandingRingSegments, 8, 64);
+			const FMatrix BasisMatrix = FRotationMatrix::MakeFromZ(HitNormal);
+			const FVector TangentX = BasisMatrix.GetScaledAxis(EAxis::X);
+			const FVector TangentY = BasisMatrix.GetScaledAxis(EAxis::Y);
+			const float RingDiameterScale = FMath::Max(0.5f, TrajectoryTubeDiameter * 0.85f) / 100.0f;
+
+			TArray<FTransform> RingTransforms;
+			RingTransforms.Reserve(SegCount);
+
+			for (int32 s = 0; s < SegCount; ++s)
+			{
+				const float Angle0 = (2.0f * PI * static_cast<float>(s)) / static_cast<float>(SegCount);
+				const float Angle1 = (2.0f * PI * static_cast<float>(s + 1)) / static_cast<float>(SegCount);
+
+				const FVector Point0 = RingCenter + (TangentX * FMath::Cos(Angle0) + TangentY * FMath::Sin(Angle0)) * LandingRingRadius;
+				const FVector Point1 = RingCenter + (TangentX * FMath::Cos(Angle1) + TangentY * FMath::Sin(Angle1)) * LandingRingRadius;
+				const FVector Chord = Point1 - Point0;
+				const float ChordLen = Chord.Size();
+				if (ChordLen <= 0.5f)
+				{
+					continue;
+				}
+
+				const FQuat ChordRot = FRotationMatrix::MakeFromZ(Chord / ChordLen).ToQuat();
+				const FVector ChordMid = (Point0 + Point1) * 0.5f;
+				const FVector ChordScale(RingDiameterScale, RingDiameterScale, (ChordLen * 0.90f) / 100.0f);
+				RingTransforms.Emplace(ChordRot, ChordMid, ChordScale);
+			}
+
+			if (!RingTransforms.IsEmpty())
+			{
+				LandingRingISM->AddInstances(RingTransforms, false, true);
+				LandingRingISM->SetVisibility(true);
+			}
+			else
+			{
+				LandingRingISM->SetVisibility(false);
+			}
+		}
+
+		if (LandingPointMesh)
+		{
+			LandingPointMesh->SetWorldLocationAndRotation(RingCenter, FQuat::Identity);
+			LandingPointMesh->SetWorldScale3D(FVector(0.11f));
+			LandingPointMesh->SetVisibility(true);
+		}
+	}
+	else
+	{
+		if (LandingRingISM)
+		{
+			LandingRingISM->ClearInstances();
+			LandingRingISM->SetVisibility(false);
+		}
+		if (LandingPointMesh)
+		{
+			LandingPointMesh->SetVisibility(false);
+		}
+	}
+}
+
+void ULSThrowableComponent::HideTrajectoryVisuals()
+{
+	if (TrajectoryArcISM)
+	{
+		TrajectoryArcISM->ClearInstances();
+		TrajectoryArcISM->SetVisibility(false);
+	}
+	if (LandingRingISM)
+	{
+		LandingRingISM->ClearInstances();
+		LandingRingISM->SetVisibility(false);
+	}
+	if (LandingPointMesh)
+	{
+		LandingPointMesh->SetVisibility(false);
+	}
 }
 
 TSubclassOf<ALSGrenadeBase> ULSThrowableComponent::ResolveGrenadeClass() const

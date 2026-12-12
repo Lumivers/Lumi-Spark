@@ -28,6 +28,7 @@ class USizeBox;
 class UTextBlock;
 class UTexture2D;
 class UVerticalBox;
+class ULSSettingsWidget;
 struct FLSRaidReport;
 
 // 右下角单把武器槽位 UI 控件集合
@@ -458,6 +459,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "HUD|Menu")
 	bool IsPauseMenuVisible() const { return bIsPauseMenuVisible; }
 
+	// 显示或隐藏暂停菜单内的系统设置面板
+	UFUNCTION(BlueprintCallable, Category = "HUD|Menu")
+	void SetSettingsPanelVisible(bool bVisible);
+
+	UFUNCTION(BlueprintPure, Category = "HUD|Menu")
+	bool IsSettingsPanelOpen() const;
+
 	// 统一更新交互提示（同步驱动 C++ 自动构建控件与蓝图事件 OnInteractPromptUpdated）
 	UFUNCTION(BlueprintCallable, Category = "HUD|Interaction")
 	void UpdateInteractPrompt(bool bIsVisible, const FText& PromptText);
@@ -723,6 +731,12 @@ private:
 	void HandleResumeMenuClicked();
 
 	UFUNCTION()
+	void HandleSettingsMenuClicked();
+
+	UFUNCTION()
+	void HandleSettingsPanelClosed();
+
+	UFUNCTION()
 	void HandleRestartMenuClicked();
 
 	UFUNCTION()
@@ -845,6 +859,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> PauseMenuDetailText = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ULSSettingsWidget> PauseSettingsWidget = nullptr;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UButton>> RegisteredMenuButtons;

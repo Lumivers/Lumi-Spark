@@ -24,6 +24,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Core/LSGameState.h"
 #include "Core/LSGameInstance.h"
+#include "Core/LSGameUserSettings.h"
 #include "UObject/ConstructorHelpers.h"
 ALSPlayerController::ALSPlayerController()
 {
@@ -275,7 +276,15 @@ void ALSPlayerController::HandleMove(const FInputActionValue& Value)
 void ALSPlayerController::HandleLook(const FInputActionValue& Value)
 {
 	const FVector2D LookVector = Value.Get<FVector2D>();
-	const float Sensitivity = BaseLookSensitivity * (bIsAiming ? ADSSensitivityMultiplier : 1.0f);
+	float EffectiveBaseSens = BaseLookSensitivity;
+	float EffectiveADSMult = ADSSensitivityMultiplier;
+	if (const ULSGameUserSettings* UserSettings = ULSGameUserSettings::GetLSGameUserSettings())
+	{
+		EffectiveBaseSens *= UserSettings->GetMouseSensitivity();
+		EffectiveADSMult = UserSettings->GetADSSensitivityMultiplier();
+	}
+
+	const float Sensitivity = EffectiveBaseSens * (bIsAiming ? EffectiveADSMult : 1.0f);
 	
 	AddYawInput(LookVector.X * Sensitivity);
 	AddPitchInput(LookVector.Y * Sensitivity);
@@ -620,6 +629,18 @@ void ALSPlayerController::HandleSwitchToSlot3()
 
 void ALSPlayerController::HandleTogglePauseKey()
 {
+	if (bIsPauseMenuOpen)
+	{
+		if (ULSHUDWidget* HUD = Cast<ULSHUDWidget>(HUDWidgetInstance))
+		{
+			if (HUD->IsSettingsPanelOpen())
+			{
+				HUD->SetSettingsPanelVisible(false);
+				return;
+			}
+		}
+	}
+
 	TogglePauseMenu();
 }
 
