@@ -231,31 +231,31 @@ void ULSGameInstance::EnsureDefaultMapCatalog()
 		return;
 	}
 
-	// 1 号战区：当前唯一可玩实机闭环关卡
+	// 1 号战区：3C 与基础战斗训练场（不自动刷怪，支持按 T 手动召唤测试敌人）
 	FLSRaidMapInfo OutpostMap;
 	OutpostMap.MapId = TEXT("Zone_01_Outpost");
-	OutpostMap.DisplayName = FText::FromString(TEXT("前哨训练场（波次撤离）"));
-	OutpostMap.RegionCode = FText::FromString(TEXT("MAP 01 · 波次撤离"));
+	OutpostMap.DisplayName = FText::FromString(TEXT("前哨训练场"));
+	OutpostMap.RegionCode = FText::FromString(TEXT("MAP 01 · 自由训练"));
 	OutpostMap.Description = FText::FromString(TEXT(
-		"基础波次防守 + 撤离地图。冰属性步枪减速、E 键聚怪手雷聚拢目标、火属性榴弹打融化清怪；\n"
-		"击杀敌人可缩短撤离等待时间，清退攻势后前往撤离点完成撤离。"));
+		"用于测试角色移动、相机、射击手感与元素反应的训练场。\n"
+		"默认不自动刷怪，在局内按 [T] 键可在准星前方生成测试敌人。"));
 	OutpostMap.LevelPath = TEXT("/Game/ThirdPerson/Maps/ThirdPersonMap");
 	OutpostMap.DefaultHazard = ELSHazardDifficulty::Medium;
-	OutpostMap.ThemeColor = FLinearColor(0.24f, 0.85f, 0.94f, 1.0f);
+	OutpostMap.ThemeColor = FLinearColor(0.28f, 0.72f, 0.84f, 1.0f);
 	OutpostMap.bIsUnlocked = true;
 	AvailableMaps.Add(MoveTemp(OutpostMap));
 
 	// 2 号战区：三路汇流塔防地图
 	FLSRaidMapInfo BastionMap;
 	BastionMap.MapId = TEXT("Zone_02_Bastion");
-	BastionMap.DisplayName = FText::FromString(TEXT("高台防线（塔防模式）"));
+	BastionMap.DisplayName = FText::FromString(TEXT("高台防线"));
 	BastionMap.RegionCode = FText::FromString(TEXT("MAP 02 · 核心守卫"));
 	BastionMap.Description = FText::FromString(TEXT(
-		"三路汇流塔防地图。敌人会从左/中/右三扇闸门分批进攻中央防守核心；\n"
-		"可利用二层高台与拐角掩体架枪控场，守住全部 4 波攻势且核心存活即可获胜。"));
+		"三路刷怪进攻中央核心，共 4 波攻势。\n"
+		"可利用高台与掩体防线击退敌人，核心存活即可完成防守。"));
 	BastionMap.LevelPath = TEXT("/Game/Maps/TowerDefenseMap");
 	BastionMap.DefaultHazard = ELSHazardDifficulty::Hard;
-	BastionMap.ThemeColor = FLinearColor(0.28f, 0.92f, 0.72f, 1.0f);
+	BastionMap.ThemeColor = FLinearColor(0.26f, 0.74f, 0.58f, 1.0f);
 	BastionMap.bIsUnlocked = true;
 	AvailableMaps.Add(MoveTemp(BastionMap));
 
@@ -549,13 +549,13 @@ FText ULSGameInstance::GetHazardBrief(ELSHazardDifficulty Hazard)
 	switch (Hazard)
 	{
 	case ELSHazardDifficulty::Low:
-		return FText::FromString(TEXT("记录为简单难度，适合熟悉基础操作与武器手感。"));
+		return FText::FromString(TEXT("敌方攻势较缓，适合熟悉基础操作。"));
 	case ELSHazardDifficulty::Medium:
-		return FText::FromString(TEXT("标准参数配置，按地图默认波次强度开局。"));
+		return FText::FromString(TEXT("默认战斗数值。"));
 	case ELSHazardDifficulty::Hard:
-		return FText::FromString(TEXT("记录为困难难度并写入结算统计。"));
+		return FText::FromString(TEXT("敌人攻势增强，适合实战体验。"));
 	case ELSHazardDifficulty::Extreme:
-		return FText::FromString(TEXT("记录为极难难度并写入结算统计。"));
+		return FText::FromString(TEXT("高压力波次配置。"));
 	default:
 		return FText::GetEmpty();
 	}

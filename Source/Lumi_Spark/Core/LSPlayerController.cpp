@@ -197,7 +197,8 @@ void ALSPlayerController::SetupInputComponent()
 		InputComponent->BindKey(EKeys::G, IE_Pressed, this, &ALSPlayerController::HandleThrowGrenadeStarted);
 		InputComponent->BindKey(EKeys::G, IE_Released, this, &ALSPlayerController::HandleThrowGrenadeCompleted);
 
-		// 开发专属调试快捷键：按 [B] 或 小键盘 [+] 一键在准星前方召唤测试敌人
+		// 开发专属调试快捷键：按 [T] / [B] / 小键盘 [+] 一键在准星前方召唤测试敌人
+		InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
 		InputComponent->BindKey(EKeys::B, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
 		InputComponent->BindKey(EKeys::Add, IE_Pressed, this, &ALSPlayerController::SpawnDebugEnemy);
 
@@ -1417,6 +1418,6 @@ void ALSPlayerController::SpawnDebugEnemy()
 	{
 		NewEnemy->SpawnDefaultController();
 		LS_SCREEN_DEBUG(2005, 2.5f, FColor::Green,
-			FString::Printf(TEXT("🤖 [调试] 成功在准星前方地面召唤测试敌人！按 [B] 或 [小键盘+] 可反复刷怪")));
+			FString::Printf(TEXT("🤖 [调试] 成功在准星前方地面召唤测试敌人！按 [T] / [B] 或 [小键盘+] 可反复刷怪")));
 	}
 }

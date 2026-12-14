@@ -2235,7 +2235,17 @@ void ULSHUDWidget::UpdateObjectiveTrackerHUD(float DeltaTime)
 	const ALSGameState* GS = World->GetGameState<ALSGameState>();
 	const int32 TotalKills = GS ? GS->GetTotalEnemiesKilled() : 0;
 
-	if (TotalSpawners > 0)
+	const FString CurrentLevelName = UGameplayStatics::GetCurrentLevelName(World, true);
+	const bool bIsTrainingMapIdle = CurrentLevelName.Equals(TEXT("ThirdPersonMap"), ESearchCase::IgnoreCase)
+		&& ActiveSpawners == 0 && HighestWave == 0 && ClearedSpawners == 0;
+
+	if (bIsTrainingMapIdle)
+	{
+		ObjectiveWaveText->SetText(FText::FromString(FString::Printf(
+			TEXT("训练模式 · 按 [T] 生成测试敌人   |   场上敌人: %d   |   击杀: %d"), AliveEnemies, TotalKills)));
+		ObjectiveWaveText->SetColorAndOpacity(FSlateColor(FLinearColor(0.82f, 0.94f, 1.0f, 1.0f)));
+	}
+	else if (TotalSpawners > 0)
 	{
 		const bool bAllCleared = (ClearedSpawners >= TotalSpawners);
 		if (bAllCleared && AliveEnemies == 0)

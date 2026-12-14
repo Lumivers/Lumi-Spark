@@ -160,12 +160,47 @@ bool ULSThrowableComponent::GetLaunchOriginAndVelocity(FVector& OutOrigin, FVect
 	}
 	else
 	{
-		CamLoc = OwnerChar->GetActorLocation() + FVector(0, 0, 60.0f);
+		CamLoc = OwnerChar->GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
 		CamRot = OwnerChar->GetActorRotation();
 	}
 
-	OutOrigin = CamLoc + CamRot.Vector() * 70.0f;
-	OutVelocity = CamRot.Vector() * ThrowForce;
+	const FVector CamDir = CamRot.Vector();
+	const FVector CamRight = FRotationMatrix(CamRot).GetScaledAxis(EAxis::Y);
+	const FVector CamFlatForward = FVector::VectorPlaneProject(CamDir, FVector::UpVector)
+		.GetSafeNormal(UE_SMALL_NUMBER, OwnerChar->GetActorForwardVector());
+
+	// 1. 起抛点放在角色右肩/右手前方，避免抛物线沿着摄像机光轴投影成准星正中一条竖线
+	OutOrigin = OwnerChar->GetActorLocation() + (CamRight * 34.0f) + (CamFlatForward * 38.0f) + FVector(0.0f, 0.0f, 54.0f);
+
+	// 2. 沿准星射线探测落点目标（跳过角色身后的碰撞），保证右手抛出的弧线准确落向准星位置
+	FVector AimTargetPoint = CamLoc + (CamDir * 2200.0f);
+	if (const UWorld* World = GetWorld())
+	{
+		FHitResult AimHit;
+		FCollisionQueryParams QueryParams;
+		QueryParams.AddIgnoredActor(OwnerChar);
+
+		const float MinTraceStartDist = FMath::Max(0.0f, FVector::DotProduct(OwnerChar->GetActorLocation() - CamLoc, CamDir) + 30.0f);
+		const FVector TraceStart = CamLoc + (CamDir * MinTraceStartDist);
+		const FVector TraceEnd = CamLoc + (CamDir * 3000.0f);
+		if (World->LineTraceSingleByChannel(AimHit, TraceStart, TraceEnd, PredictionTraceChannel, QueryParams))
+		{
+			AimTargetPoint = AimHit.ImpactPoint;
+		}
+	}
+
+	// 3. 按固定抛速 ThrowForce 解算低弧弹道，确保与 ALSGrenadeBase::MaxSpeed 一致
+	UGameplayStatics::FSuggestProjectileVelocityParameters SuggestParams(this, OutOrigin, AimTargetPoint, ThrowForce);
+	SuggestParams.bFavorHighArc = false;
+	SuggestParams.TraceOption = ESuggestProjVelocityTraceOption::DoNotTrace;
+	SuggestParams.bAcceptClosestOnNoSolutions = true;
+
+	if (!UGameplayStatics::SuggestProjectileVelocity(SuggestParams, OutVelocity) || OutVelocity.IsNearlyZero())
+	{
+		const FVector DirectDir = (AimTargetPoint - OutOrigin).GetSafeNormal();
+		OutVelocity = (DirectDir + FVector(0.0f, 0.0f, 0.14f)).GetSafeNormal() * ThrowForce;
+	}
+
 	return true;
 }
 
@@ -386,7 +421,7 @@ void ULSThrowableComponent::UpdateTrajectoryVisuals(const TArray<FVector>& PathP
 		if (LandingPointMesh)
 		{
 			LandingPointMesh->SetWorldLocationAndRotation(RingCenter, FQuat::Identity);
-			LandingPointMesh->SetWorldScale3D(FVector(0.11f));
+			LandingPointMesh->SetWorldScale3D(FVector(0.07f));
 			LandingPointMesh->SetVisibility(true);
 		}
 	}

@@ -141,6 +141,10 @@ protected:
 	TObjectPtr<UTextRenderComponent> StatusLabelText;
 
 	// ─── 策划配置参数 ───
+	/** 是否在第一个前哨训练场地图（ThirdPersonMap）中禁用自动刷怪，改为按调试按键手动召唤测试 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
+	bool bDisableAutoSpawnInTrainingMap = true;
+
 	/** 激活方式 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Spawner|Config")
 	ELSSpawnTriggerMode TriggerMode = ELSSpawnTriggerMode::OnPlayerEnter;

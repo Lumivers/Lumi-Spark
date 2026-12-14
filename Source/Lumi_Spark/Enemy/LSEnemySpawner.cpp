@@ -118,6 +118,26 @@ void ALSEnemySpawner::BeginPlay()
 		return;
 	}
 
+	// 第一个训练场地图（ThirdPersonMap）关闭自动刷怪，避免录屏展示 3C 时被波次怪物追着打
+	const FString CurrentLevelName = UGameplayStatics::GetCurrentLevelName(this, true);
+	if (bDisableAutoSpawnInTrainingMap && CurrentLevelName.Equals(TEXT("ThirdPersonMap"), ESearchCase::IgnoreCase))
+	{
+		if (TriggerSphere)
+		{
+			TriggerSphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+		if (StatusLabelText)
+		{
+			StatusLabelText->SetVisibility(false);
+		}
+		if (GroundMarkerMesh)
+		{
+			GroundMarkerMesh->SetVisibility(false);
+		}
+		UE_LOG(LogTemp, Log, TEXT("[刷怪点] %s 在训练场地图禁用自动刷怪"), *GetName());
+		return;
+	}
+
 	UE_LOG(LogTemp, Log, TEXT("[刷怪点] %s BeginPlay | TriggerMode=%d | SpawnerMode=%d | TriggerRadius=%.0f | SpawnRadius=%.0f"),
 		*GetName(), static_cast<int32>(TriggerMode), static_cast<int32>(SpawnerMode), TriggerRadius, SpawnRadius);
 

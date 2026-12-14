@@ -140,10 +140,10 @@ protected:
 	FLinearColor LandingPointColor = FLinearColor(1.0f, 0.22f, 0.16f, 1.0f);
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Throwable|Visuals", meta = (ClampMin = "0.5"))
-	float TrajectoryTubeDiameter = 2.8f;
+	float TrajectoryTubeDiameter = 1.4f;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Throwable|Visuals", meta = (ClampMin = "0.25", ClampMax = "1.05"))
-	float TrajectoryDashFillRatio = 0.78f;
+	float TrajectoryDashFillRatio = 0.58f;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Throwable|Visuals", meta = (ClampMin = "10.0"))
 	float LandingRingRadius = 50.0f;

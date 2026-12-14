@@ -24,17 +24,17 @@
 
 namespace LSMenuColors
 {
-	static const FLinearColor BgDeep(0.025f, 0.032f, 0.055f, 1.0f);
-	static const FLinearColor BgCard(0.055f, 0.072f, 0.115f, 0.94f);
-	static const FLinearColor BgSubCard(0.038f, 0.048f, 0.078f, 0.92f);
-	static const FLinearColor AccentCyan(0.18f, 0.72f, 0.86f, 1.0f);
-	static const FLinearColor ActionTeal(0.14f, 0.62f, 0.50f, 1.0f);
-	static const FLinearColor ActionBlue(0.16f, 0.42f, 0.68f, 1.0f);
-	static const FLinearColor ActionGray(0.20f, 0.22f, 0.27f, 1.0f);
-	static const FLinearColor ActionDanger(0.32f, 0.20f, 0.22f, 1.0f);
-	static const FLinearColor TextPrimary(0.95f, 0.97f, 1.0f, 1.0f);
-	static const FLinearColor TextSecondary(0.74f, 0.81f, 0.90f, 0.92f);
-	static const FLinearColor TextMuted(0.54f, 0.60f, 0.68f, 0.85f);
+	static const FLinearColor BgDeep(0.032f, 0.036f, 0.045f, 1.0f);
+	static const FLinearColor BgCard(0.060f, 0.068f, 0.086f, 0.96f);
+	static const FLinearColor BgSubCard(0.044f, 0.050f, 0.064f, 0.94f);
+	static const FLinearColor AccentCyan(0.32f, 0.68f, 0.78f, 1.0f);
+	static const FLinearColor ActionTeal(0.18f, 0.56f, 0.46f, 1.0f);
+	static const FLinearColor ActionBlue(0.20f, 0.44f, 0.68f, 1.0f);
+	static const FLinearColor ActionGray(0.18f, 0.20f, 0.24f, 1.0f);
+	static const FLinearColor ActionDanger(0.32f, 0.18f, 0.20f, 1.0f);
+	static const FLinearColor TextPrimary(0.94f, 0.95f, 0.97f, 1.0f);
+	static const FLinearColor TextSecondary(0.74f, 0.78f, 0.84f, 0.92f);
+	static const FLinearColor TextMuted(0.54f, 0.58f, 0.64f, 0.85f);
 }
 
 void ULSMenuButtonProxy::InitProxy(ULSMainMenuWidget* InOwner, ELSMenuProxyAction InAction, int32 InValueIndex)
@@ -220,7 +220,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 
 	UVerticalBox* VBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
 
-	UTextBlock* Eyebrow = CreateTextBlock(FText::FromString(TEXT("LUMI SPARK · UE5 PROTOTYPE")), 12, LSMenuColors::AccentCyan);
+	UTextBlock* Eyebrow = CreateTextBlock(FText::FromString(TEXT("UE 5.4 / C++")), 12, LSMenuColors::AccentCyan);
 	Eyebrow->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(Eyebrow))
 	{
@@ -236,7 +236,7 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
 	}
 
-	UTextBlock* SubTitle = CreateTextBlock(FText::FromString(TEXT("第三人称射击 · 波次防守与元素反应原型")), 16, LSMenuColors::TextSecondary);
+	UTextBlock* SubTitle = CreateTextBlock(FText::FromString(TEXT("第三人称战术射击原型")), 15, LSMenuColors::TextSecondary);
 	SubTitle->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(SubTitle))
 	{
@@ -272,17 +272,6 @@ UWidget* ULSMainMenuWidget::BuildTitlePage()
 	QuitBtn->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleQuitGameClicked);
 	QuitBtnSize->SetContent(QuitBtn);
 	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(QuitBtnSize))
-	{
-		S->SetHorizontalAlignment(HAlign_Center);
-		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 26.0f));
-	}
-
-	UTextBlock* FooterHint = CreateTextBlock(
-		FText::FromString(TEXT("可在选关界面切换地图与难度，并查看基础按键说明")),
-		12,
-		LSMenuColors::TextMuted);
-	FooterHint->SetJustification(ETextJustify::Center);
-	if (UVerticalBoxSlot* S = VBox->AddChildToVerticalBox(FooterHint))
 	{
 		S->SetHorizontalAlignment(HAlign_Center);
 	}
@@ -321,30 +310,30 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 	{
 		S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	}
-	UTextBlock* EscHint = CreateTextBlock(FText::FromString(TEXT("[Esc] 返回标题")), 12, LSMenuColors::TextMuted);
+	UTextBlock* EscHint = CreateTextBlock(FText::FromString(TEXT("Esc 返回")), 12, LSMenuColors::TextMuted);
 	if (UHorizontalBoxSlot* S = HeaderRow->AddChildToHorizontalBox(EscHint))
 	{
 		S->SetVerticalAlignment(VAlign_Center);
 	}
 	if (UVerticalBoxSlot* S = RootVBox->AddChildToVerticalBox(HeaderRow))
 	{
-		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 20.0f));
+		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 18.0f));
 	}
 
-	// 中部左右双栏：左侧战区列表 + 右侧简报与威胁选择器
+	// 中部左右双栏：左侧关卡列表 + 右侧详情与按键栏
 	UHorizontalBox* BodyRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
 
-	// 左栏（战区列表）
+	// 左栏（关卡列表）
 	USizeBox* LeftSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
-	LeftSize->SetWidthOverride(330.0f);
-	LeftSize->SetHeightOverride(410.0f);
+	LeftSize->SetWidthOverride(310.0f);
+	LeftSize->SetHeightOverride(450.0f);
 	UBorder* LeftCard = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
 	LeftCard->SetBrush(FSlateColorBrush(FLinearColor::White));
 	LeftCard->SetBrushColor(LSMenuColors::BgSubCard);
-	LeftCard->SetPadding(FMargin(14.0f, 14.0f));
+	LeftCard->SetPadding(FMargin(14.0f, 16.0f));
 
 	UVerticalBox* LeftVBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-	UTextBlock* ListHeader = CreateTextBlock(FText::FromString(TEXT("可选地图")), 13, LSMenuColors::AccentCyan);
+	UTextBlock* ListHeader = CreateTextBlock(FText::FromString(TEXT("关卡列表")), 13, LSMenuColors::TextMuted);
 	if (UVerticalBoxSlot* S = LeftVBox->AddChildToVerticalBox(ListHeader))
 	{
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
@@ -358,13 +347,13 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 	LeftSize->SetContent(LeftCard);
 	if (UHorizontalBoxSlot* S = BodyRow->AddChildToHorizontalBox(LeftSize))
 	{
-		S->SetPadding(FMargin(0.0f, 0.0f, 22.0f, 0.0f));
+		S->SetPadding(FMargin(0.0f, 0.0f, 20.0f, 0.0f));
 	}
 
-	// 右栏（简报 + 威胁分级 + 键位说明）
+	// 右栏（关卡详情 + 难度 + 按键提示）
 	USizeBox* RightSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
-	RightSize->SetWidthOverride(560.0f);
-	RightSize->SetHeightOverride(410.0f);
+	RightSize->SetWidthOverride(580.0f);
+	RightSize->SetHeightOverride(450.0f);
 	UBorder* RightCard = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
 	RightCard->SetBrush(FSlateColorBrush(FLinearColor::White));
 	RightCard->SetBrushColor(LSMenuColors::BgSubCard);
@@ -390,7 +379,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 18.0f));
 	}
 
-	UTextBlock* HazardHeader = CreateTextBlock(FText::FromString(TEXT("难度选择")), 13, LSMenuColors::AccentCyan);
+	UTextBlock* HazardHeader = CreateTextBlock(FText::FromString(TEXT("难度")), 13, LSMenuColors::TextMuted);
 	if (UVerticalBoxSlot* S = RightVBox->AddChildToVerticalBox(HazardHeader))
 	{
 		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
@@ -439,18 +428,21 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 		S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	}
 
-	// 基础操作说明栏（仅列出当前已实际绑定可用的键位）
+	// 基础操作说明栏（对齐右侧面板宽度，避免换行溢出）
 	UBorder* ControlsCard = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
 	ControlsCard->SetBrush(FSlateColorBrush(FLinearColor::White));
-	ControlsCard->SetBrushColor(FLinearColor(0.025f, 0.035f, 0.055f, 0.90f));
-	ControlsCard->SetPadding(FMargin(14.0f, 10.0f));
+	ControlsCard->SetBrushColor(FLinearColor(0.028f, 0.032f, 0.042f, 0.92f));
+	ControlsCard->SetPadding(FMargin(16.0f, 12.0f));
 	UTextBlock* ControlsText = CreateTextBlock(
-		FText::FromString(TEXT("操作说明：\nWASD 移动 · Shift 冲刺 · Space 跳跃 · Ctrl 下蹲\n左键射击 · 右键瞄准 · 1/2 切枪 · R 换弹 · E / G 投掷手雷 · F 补给/交互 · Esc 暂停")),
+		FText::FromString(TEXT("操作键位\nWASD 移动 · Shift 冲刺 · Space 跳跃 · Ctrl 下蹲 · Esc 暂停\n左键 射击 · 右键 瞄准 · 1/2 切枪 · R 换弹 · E/G 手雷 · F 交互 · T 刷怪")),
 		12,
 		LSMenuColors::TextSecondary,
 		true);
 	ControlsCard->SetContent(ControlsText);
-	RightVBox->AddChildToVerticalBox(ControlsCard);
+	if (UVerticalBoxSlot* S = RightVBox->AddChildToVerticalBox(ControlsCard))
+	{
+		S->SetHorizontalAlignment(HAlign_Fill);
+	}
 
 	RightCard->SetContent(RightVBox);
 	RightSize->SetContent(RightCard);
@@ -458,12 +450,12 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 
 	if (UVerticalBoxSlot* S = RootVBox->AddChildToVerticalBox(BodyRow))
 	{
-		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 22.0f));
+		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 20.0f));
 	}
 
 	// 底部操作按钮行
 	UHorizontalBox* FooterRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
-	UButton* BackBtn = CreateActionButton(FName("Btn_BackToTitle"), FText::FromString(TEXT("← 返回")), LSMenuColors::ActionGray, 15, FMargin(22.0f, 11.0f));
+	UButton* BackBtn = CreateActionButton(FName("Btn_BackToTitle"), FText::FromString(TEXT("返回")), LSMenuColors::ActionGray, 15, FMargin(26.0f, 11.0f));
 	BackBtn->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleBackToTitleClicked);
 	FooterRow->AddChildToHorizontalBox(BackBtn);
 
@@ -473,7 +465,7 @@ UWidget* ULSMainMenuWidget::BuildLevelSelectPage()
 		S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	}
 
-	LaunchRaidButton = CreateActionButton(FName("Btn_LaunchRaid"), FText::FromString(TEXT("开始关卡 →")), LSMenuColors::ActionTeal, 17, FMargin(34.0f, 12.0f));
+	LaunchRaidButton = CreateActionButton(FName("Btn_LaunchRaid"), FText::FromString(TEXT("进入关卡")), LSMenuColors::ActionTeal, 17, FMargin(34.0f, 12.0f));
 	LaunchRaidButton->OnClicked.AddDynamic(this, &ULSMainMenuWidget::HandleLaunchRaidClicked);
 	FooterRow->AddChildToHorizontalBox(LaunchRaidButton);
 
@@ -596,8 +588,8 @@ void ULSMainMenuWidget::PopulateMapCards()
 		UHorizontalBox* CardRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
 
 		USizeBox* StripSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
-		StripSize->SetWidthOverride(5.0f);
-		StripSize->SetHeightOverride(58.0f);
+		StripSize->SetWidthOverride(3.0f);
+		StripSize->SetHeightOverride(54.0f);
 		UBorder* AccentStrip = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
 		AccentStrip->SetBrush(FSlateColorBrush(FLinearColor::White));
 		AccentStrip->SetBrushColor(Info.ThemeColor);
@@ -608,7 +600,7 @@ void ULSMainMenuWidget::PopulateMapCards()
 		}
 
 		UVerticalBox* TextCol = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-		const FText StatusLabel = Info.bIsUnlocked ? FText::FromString(TEXT("可用")) : FText::FromString(TEXT("未解锁"));
+		const FText StatusLabel = Info.bIsUnlocked ? Info.RegionCode : FText::FromString(TEXT("未解锁"));
 		UTextBlock* StatusText = CreateTextBlock(StatusLabel, 11, Info.bIsUnlocked ? Info.ThemeColor : LSMenuColors::TextMuted);
 		if (UVerticalBoxSlot* S = TextCol->AddChildToVerticalBox(StatusText))
 		{
@@ -660,8 +652,8 @@ void ULSMainMenuWidget::RefreshSelectionDisplay()
 		if (Card.CardBorder)
 		{
 			Card.CardBorder->SetBrushColor(bIsSelected
-				? FLinearColor(0.11f, 0.17f, 0.25f, 0.96f)
-				: (Card.bUnlocked ? FLinearColor(0.065f, 0.082f, 0.125f, 0.90f) : FLinearColor(0.045f, 0.052f, 0.075f, 0.65f)));
+				? FLinearColor(0.11f, 0.14f, 0.19f, 0.96f)
+				: (Card.bUnlocked ? FLinearColor(0.060f, 0.068f, 0.088f, 0.90f) : FLinearColor(0.045f, 0.050f, 0.065f, 0.65f)));
 		}
 		if (Card.AccentStrip)
 		{
